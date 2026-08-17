@@ -1,0 +1,6 @@
+node_modules/
+downloads/
+.env
+cookies*.txt
+npm-debug.log*
+.DS_Store

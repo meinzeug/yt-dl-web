@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Lokales Dashboard zum Herunterladen von Videos und Audios mit yt-dlp.">
+    <title>Pull — Video Downloader</title>
+    <link rel="stylesheet" href="/styles.css?v=20260814-4">
+    <script src="/app.js?v=20260814-4" defer></script>
+  </head>
+  <body>
+    <div class="noise" aria-hidden="true"></div>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Pull Startseite">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 28 28"><path d="M14 3v16m0 0 6-6m-6 6-6-6M5 24h18"/></svg>
+        </span>
+        <span>PULL</span>
+      </a>
+      <div class="service-state" id="service-state">
+        <span class="state-dot"></span>
+        <span id="service-label">System wird geprüft</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="page-title">
+        <div class="eyebrow"><span>01</span> LINK EINFÜGEN</div>
+        <h1 id="page-title">Was möchtest du<br><em>mitnehmen?</em></h1>
+        <p class="hero-copy">Video-Link einfügen, Format wählen, fertig. Schnell, lokal und ohne unnötigen Schnickschnack.</p>
+
+        <form class="url-form" id="url-form">
+          <label class="sr-only" for="url-input">Video-URL</label>
+          <div class="url-shell">
+            <span class="link-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </span>
+            <input id="url-input" name="url" type="url" inputmode="url" autocomplete="url" placeholder="https://youtube.com/watch?v=…" required>
+            <button class="paste-button" id="paste-button" type="button">Einfügen</button>
+            <button class="analyze-button" id="analyze-button" type="submit">
+              <span>Analysieren</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            </button>
+          </div>
+          <p class="form-error" id="form-error" role="alert"></p>
+        </form>
+
+        <div class="source-list" aria-label="Unterstützte Plattformen">
+          <span>YouTube</span><i></i><span>Vimeo</span><i></i><span>TikTok</span><i></i><span>SoundCloud</span><i></i><span>+ 1000 weitere</span>
+        </div>
+      </section>
+
+      <section class="workspace" id="workspace" aria-labelledby="format-heading" hidden>
+        <div class="section-label"><span>02</span> FORMAT WÄHLEN</div>
+        <div class="format-layout">
+          <article class="media-preview">
+            <div class="thumbnail-wrap">
+              <img id="preview-image" alt="">
+              <span class="duration" id="preview-duration"></span>
+              <span class="preview-badge">VORSCHAU</span>
+            </div>
+            <div class="preview-copy">
+              <p id="preview-source">QUELLE</p>
+              <h2 id="preview-title">Video</h2>
+              <div class="preview-meta">
+                <span id="preview-uploader">Unbekannt</span>
+                <span id="preview-type">VIDEO</span>
+              </div>
+            </div>
+          </article>
+
+          <div class="format-panel">
+            <div class="mode-switch" role="group" aria-label="Medientyp">
+              <button type="button" class="mode-button active" data-mode="video">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 10 4.55-2.28A1 1 0 0 1 21 8.62v6.76a1 1 0 0 1-1.45.9L15 14M4 6h9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/></svg>
+                Video
+              </button>
+              <button type="button" class="mode-button" data-mode="audio">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13M9 9l11-2M6 21c1.66 0 3-1.12 3-2.5S7.66 16 6 16s-3 1.12-3 2.5S4.34 21 6 21Zm11-2c1.66 0 3-1.12 3-2.5S18.66 14 17 14s-3 1.12-3 2.5 1.34 2.5 3 2.5Z"/></svg>
+                Nur Audio
+              </button>
+            </div>
+
+            <div class="format-fields" id="video-options">
+              <label for="quality-select">Videoqualität</label>
+              <div class="select-wrap">
+                <select id="quality-select">
+                  <option value="best">Beste verfügbare Qualität</option>
+                  <option value="2160">Bis 4K / 2160p</option>
+                  <option value="1440">Bis 1440p</option>
+                  <option value="1080" selected>Bis Full HD / 1080p</option>
+                  <option value="720">Bis HD / 720p</option>
+                  <option value="480">Bis 480p</option>
+                </select>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </div>
+              <p>Video und Audiospur werden automatisch zu einer MP4-Datei zusammengeführt.</p>
+            </div>
+
+            <div class="format-fields" id="audio-options" hidden>
+              <label for="audio-select">Audioformat</label>
+              <div class="select-wrap">
+                <select id="audio-select">
+                  <option value="mp3">MP3 — universell</option>
+                  <option value="m4a">M4A — kompakt</option>
+                  <option value="opus">Opus — effizient</option>
+                  <option value="wav">WAV — verlustfrei</option>
+                </select>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </div>
+              <p>Die beste verfügbare Audiospur wird extrahiert und konvertiert.</p>
+            </div>
+
+            <details class="tools-panel" open>
+              <summary>
+                <span class="tools-title">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.7 6.3 3-3a4.2 4.2 0 0 1-5.9 5.9l-7.6 7.6a2 2 0 1 0 2.8 2.8l7.6-7.6a4.2 4.2 0 0 1 5.9 5.9l-3 3"/></svg>
+                  Clip &amp; Werkzeuge
+                </span>
+                <span class="optional-badge">OPTIONAL</span>
+              </summary>
+
+              <div class="tools-content">
+                <div class="tool-section">
+                  <div class="tool-heading">
+                    <div>
+                      <strong>Ausschnitt erstellen</strong>
+                      <span>Leer lassen, um das gesamte Video zu laden.</span>
+                    </div>
+                    <button class="text-button" id="clear-times" type="button">Zurücksetzen</button>
+                  </div>
+                  <div class="time-grid">
+                    <label>
+                      <span>Von</span>
+                      <input id="clip-start" type="text" inputmode="numeric" placeholder="00:00" aria-label="Startzeit">
+                    </label>
+                    <span class="time-arrow" aria-hidden="true">→</span>
+                    <label>
+                      <span>Bis</span>
+                      <input id="clip-end" type="text" inputmode="numeric" placeholder="01:30" aria-label="Endzeit">
+                    </label>
+                  </div>
+                  <p class="tool-hint">Format: <strong>MM:SS</strong> oder <strong>HH:MM:SS</strong></p>
+                </div>
+
+                <div class="tool-options">
+                  <label class="tool-option" id="precise-option">
+                    <span class="tool-option-copy"><strong>Framegenauer Schnitt</strong><small>Genauer, benötigt aber mehr Zeit</small></span>
+                    <input id="precise-cut" type="checkbox" disabled>
+                    <span class="switch" aria-hidden="true"></span>
+                  </label>
+                  <label class="tool-option">
+                    <span class="tool-option-copy"><strong>Metadaten &amp; Kapitel</strong><small>Titel, Künstler und Kapitel einbetten</small></span>
+                    <input id="embed-metadata" type="checkbox" checked>
+                    <span class="switch" aria-hidden="true"></span>
+                  </label>
+                  <label class="tool-option">
+                    <span class="tool-option-copy"><strong>Cover einbetten</strong><small>Vorschaubild als Dateicover verwenden</small></span>
+                    <input id="embed-thumbnail" type="checkbox">
+                    <span class="switch" aria-hidden="true"></span>
+                  </label>
+                  <label class="tool-option video-tool" id="subtitle-option">
+                    <span class="tool-option-copy"><strong>Untertitel</strong><small>Vorhandene oder automatische Untertitel</small></span>
+                    <input id="embed-subtitles" type="checkbox">
+                    <span class="switch" aria-hidden="true"></span>
+                  </label>
+                  <div class="subtitle-language" id="subtitle-language-wrap" hidden>
+                    <label for="subtitle-language">Untertitelsprachen</label>
+                    <select id="subtitle-language">
+                      <option value="de-en">Deutsch + Englisch</option>
+                      <option value="de">Deutsch</option>
+                      <option value="en">Englisch</option>
+                      <option value="all">Alle verfügbaren</option>
+                    </select>
+                  </div>
+                  <label class="tool-option" id="sponsor-option">
+                    <span class="tool-option-copy"><strong>Sponsor-Segmente entfernen</strong><small id="sponsor-help">Nur für YouTube über SponsorBlock</small></span>
+                    <input id="remove-sponsors" type="checkbox" disabled>
+                    <span class="switch" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+            </details>
+
+            <button class="download-button" id="download-button" type="button">
+              <span class="download-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/></svg></span>
+              <span class="download-copy"><small>BEREIT?</small><strong>Download starten</strong></span>
+              <span class="download-arrow">↗</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="downloads-section" aria-labelledby="downloads-heading">
+        <div class="downloads-head">
+          <div>
+            <div class="section-label"><span>03</span> DOWNLOADS</div>
+            <h2 id="downloads-heading">Deine Warteschlange</h2>
+          </div>
+          <div class="summary" id="summary">
+            <span><strong id="active-count">0</strong> AKTIV</span>
+            <span><strong id="done-count">0</strong> FERTIG</span>
+          </div>
+        </div>
+
+        <div class="download-list" id="download-list">
+          <div class="empty-state" id="empty-state">
+            <span class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/></svg></span>
+            <p>Noch nichts unterwegs.</p>
+            <span>Füge oben deinen ersten Link ein.</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>PULL <span>×</span> YT-DLP</p>
+      <p>Nur Inhalte herunterladen, für die du die nötigen Rechte besitzt.</p>
+    </footer>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

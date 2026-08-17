@@ -1,0 +1,21 @@
+{
+  "name": "yt-dl-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lokales Web-Dashboard für yt-dlp",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "easy": "./start.sh",
+    "dev": "node --watch server.js",
+    "check": "node --check server.js && node --check public/app.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
