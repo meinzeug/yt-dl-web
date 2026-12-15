@@ -36,14 +36,6 @@ const elements = {
   liveClipPresets: document.querySelector('#live-clip-presets'),
   liveClipStart: document.querySelector('#live-clip-start'),
   liveClipEnd: document.querySelector('#live-clip-end'),
-  clipDialog: document.querySelector('#clip-dialog'),
-  clipForm: document.querySelector('#clip-form'),
-  clipDialogHint: document.querySelector('#clip-dialog-hint'),
-  localClipStart: document.querySelector('#local-clip-start'),
-  localClipEnd: document.querySelector('#local-clip-end'),
-  closeClip: document.querySelector('#close-clip'),
-  createClip: document.querySelector('#create-clip'),
-  clipError: document.querySelector('#clip-error'),
   videoOptions: document.querySelector('#video-options'),
   videoHint: document.querySelector('#video-hint'),
   toolsPanel: document.querySelector('.tools-panel'),
@@ -378,9 +370,13 @@ async function startDownload() {
     });
     state.jobs = [job, ...state.jobs.filter((item) => item.id !== job.id)];
     renderJobs();
-    showToast(payload.liveClip ? 'Live-Ausschnitt wird erstellt.' : live ? 'Live-Aufnahme angefordert.' : 'Download wurde zur Warteschlange hinzugefügt.');
-    document.querySelector('#downloads-heading').scrollIntoView({ behavior: 'smooth', block: 'start' });
     ensurePolling();
+    if (job.live) {
+      studio.open(job);
+    } else {
+      showToast(payload.liveClip ? 'Live-Ausschnitt wird erstellt.' : 'Download wurde zur Warteschlange hinzugefügt.');
+      document.querySelector('#downloads-heading').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   } catch (error) {
     showToast(error.message, 'error');
   } finally {
@@ -389,21 +385,21 @@ async function startDownload() {
 }
 
 function actionButton(job) {
+  const openStudio = job.live && job.status !== 'error'
+    ? `<button class="item-button open-studio" type="button" data-id="${job.id}">Studio öffnen</button>` : '';
   if (job.live && ['starting', 'recording'].includes(job.status)) {
-    const canClip = job.status === 'recording' && job.elapsedSeconds > 0;
-    return `
-      ${canClip ? `<button class="item-button clip-job" type="button" data-id="${job.id}">Ausschnitt</button>` : ''}
+    return `${openStudio}
       <button class="item-button stop-job" type="button" data-id="${job.id}">
         Stoppen &amp; speichern
       </button>`;
   }
   if (job.status === 'complete') {
-    return `
+    return `${openStudio}
       <a class="item-button" href="${job.downloadUrl}" download title="Datei speichern" aria-label="${escapeHtml(job.title)} speichern">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/></svg>
       </a>`;
   }
-  return '';
+  return openStudio;
 }
 
 function jobDetail(job) {
@@ -485,35 +481,6 @@ function renderJobs() {
   }).join('');
 }
 
-function openClipDialog(id) {
-  const job = state.jobs.find((item) => item.id === id);
-  if (!job) return;
-  elements.clipDialog.dataset.id = id;
-  elements.clipDialogHint.textContent = `Die Aufnahme läuft weiter. Wähle einen Bereich ab Aufnahmebeginn bis ${formatElapsed(job.elapsedSeconds)} in MM:SS oder HH:MM:SS.`;
-  elements.localClipStart.value = formatElapsed(Math.max(0, job.elapsedSeconds - 30));
-  elements.localClipEnd.value = formatElapsed(job.elapsedSeconds);
-  elements.clipError.textContent = '';
-  elements.clipDialog.showModal();
-}
-
-async function submitLocalClip(event) {
-  event.preventDefault();
-  const id = elements.clipDialog.dataset.id;
-  const job = state.jobs.find((item) => item.id === id);
-  elements.createClip.disabled = true;
-  try {
-    const range = readLiveRange(elements.localClipStart, elements.localClipEnd, job?.elapsedSeconds);
-    await api(`/api/downloads/${id}/clip`, { method: 'POST', body: JSON.stringify(range) });
-    elements.clipDialog.close();
-    showToast('Ausschnitt wird erstellt. Die Aufnahme läuft weiter.');
-    await refreshJobs();
-  } catch (error) {
-    elements.clipError.textContent = error.message;
-  } finally {
-    elements.createClip.disabled = false;
-  }
-}
-
 async function stopRecording(button) {
   button.disabled = true;
   try {
@@ -547,6 +514,7 @@ async function refreshJobs() {
         && (job.elapsedSeconds > 0) === (previous.elapsedSeconds > 0);
     });
     state.jobs = jobs;
+    studio.sync(jobs);
     if (sameRows) {
       // Keep focused buttons in place while the recording timer ticks.
       elements.downloadList.querySelectorAll('.item-progress').forEach((element, index) => {
@@ -598,8 +566,6 @@ elements.liveClipPresets.addEventListener('click', (event) => {
   const preset = event.target.closest('[data-seconds]');
   if (preset) selectRecentClip(Number(preset.dataset.seconds));
 });
-elements.closeClip.addEventListener('click', () => elements.clipDialog.close());
-elements.clipForm.addEventListener('submit', submitLocalClip);
 elements.clearTimes.addEventListener('click', clearClipTimes);
 elements.clipStart.addEventListener('input', updateClipControls);
 elements.clipEnd.addEventListener('input', updateClipControls);
@@ -609,8 +575,8 @@ elements.embedSubtitles.addEventListener('change', () => {
 });
 elements.downloadButton.addEventListener('click', startDownload);
 elements.downloadList.addEventListener('click', (event) => {
-  const clipButton = event.target.closest('.clip-job');
-  if (clipButton) return openClipDialog(clipButton.dataset.id);
+  const open = event.target.closest('.open-studio');
+  if (open) return studio.open(state.jobs.find((job) => job.id === open.dataset.id));
   const stopButton = event.target.closest('.stop-job');
   if (stopButton) return stopRecording(stopButton);
   const removeButton = event.target.closest('.remove-job');

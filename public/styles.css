@@ -364,7 +364,7 @@ h1 em {
 #recording-duration[aria-invalid="true"] { border-color: #ef7567; }
 #recording-duration::placeholder, #recording-hint, #live-clip-hint { color: #a5aaa8; }
 #live-clip-options strong { display: block; margin-top: 24px; }
-#live-clip-options label, #clip-dialog label { display: grid; gap: 8px; margin: 0; }
+#live-clip-options label { display: grid; gap: 8px; margin: 0; }
 #live-clip-hint { font-variant-numeric: tabular-nums; }
 #live-clip-presets:not([hidden]) { display: flex; gap: 8px; margin-top: 14px; }
 #live-clip-presets button {
@@ -577,27 +577,12 @@ h1 em {
 }
 .item-button:hover { background: var(--ink); color: var(--acid); }
 .item-button svg { width: 17px; height: 17px; }
-.stop-job, .discard-job, .clip-job, #clip-dialog .item-button { width: auto; padding: 0 12px; font-size: 12px; font-weight: 800; }
+.stop-job, .discard-job, .open-studio { width: auto; padding: 0 12px; font-size: 12px; font-weight: 800; }
 .stop-job { background: var(--ink); color: var(--acid); }
 .stop-job:hover { background: var(--acid); color: var(--ink); }
 .stop-job:disabled { opacity: 0.6; cursor: wait; }
 .discard-job:hover { background: var(--danger); color: white; }
-#clip-dialog {
-  width: min(440px, calc(100% - 24px));
-  padding: clamp(16px, 5vw, 30px);
-  border: 0;
-  border-radius: 8px;
-  background: var(--ink);
-  color: white;
-  box-shadow: var(--shadow);
-}
-#clip-dialog::backdrop { background: rgba(0,0,0,0.6); }
-#clip-dialog h2 { margin: 0; font-size: 21px; }
-#clip-dialog p, #clip-dialog label { color: #b7bfbb; font-size: 13px; line-height: 1.5; }
-#clip-dialog #clip-error { color: #ff998d; }
-#clip-dialog .item-actions { justify-content: flex-end; }
-#clip-dialog .item-button { min-height: 44px; border-color: #69716d; color: white; }
-#clip-dialog #create-clip { background: var(--acid); color: var(--ink); }
+.open-studio { background: var(--acid); }
 
 footer {
   min-height: 84px;
@@ -676,8 +661,8 @@ footer p span { color: #9da29e; padding: 0 5px; }
   .live-item { grid-template-columns: 54px minmax(0, 1fr); }
   .live-item .item-actions { grid-area: auto / 1 / auto / -1; flex-wrap: wrap; }
   .live-item .item-button { min-width: 44px; height: 44px; }
-  .stop-job, .discard-job, .clip-job { width: auto; }
-  .clip-job { flex: 1 0 100%; }
+  .stop-job, .discard-job, .open-studio { width: auto; }
+  .open-studio { flex: 1 0 100%; }
   .stop-job { flex: 1; }
   footer { padding: 25px 20px; flex-direction: column; align-items: flex-start; gap: 4px; }
 }

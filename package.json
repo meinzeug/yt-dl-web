@@ -9,13 +9,14 @@
     "start": "node server.js",
     "easy": "./start.sh",
     "dev": "node --watch server.js",
-    "check": "node --check server.js && node --check public/app.js",
+    "check": "node --check server.js && node --check live-capture.js && node --check public/app.js && node --check public/studio.js",
     "test": "node --test"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "hls.js": "1.7.5"
   }
 }

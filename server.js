@@ -30,7 +30,7 @@ let preferredAuthenticationArgs = null;
 app.disable('x-powered-by');
 app.use((request, response, next) => {
   response.set({
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY'
@@ -38,6 +38,9 @@ app.use((request, response, next) => {
   next();
 });
 app.use(express.json({ limit: '32kb' }));
+app.get('/vendor/hls.js', (_request, response) => {
+  response.sendFile(path.join(__dirname, 'node_modules/hls.js/dist/hls.light.min.js'));
+});
 app.use(express.static(PUBLIC_ROOT, {
   setHeaders(response, filePath) {
     if (/\.(?:html|js|css)$/i.test(filePath)) {
@@ -171,6 +174,9 @@ function serializeJob(job) {
     mode: job.mode,
     live: job.live,
     liveClip: Boolean(job.liveClip),
+    recordingDuration: job.recordingDuration ?? null,
+    sourceJobId: job.sourceJobId ?? null,
+    uploader: job.uploader || null,
     elapsedSeconds: Math.floor(job.elapsedSeconds),
     warning: job.warning || null,
     formatLabel: job.formatLabel,
@@ -529,7 +535,7 @@ async function completeDownload(job, finalPath) {
 }
 
 async function runLiveJob(job, directory) {
-  const raw = path.join(directory, 'recording.ts');
+  const raw = path.join(directory, job.clipInput || 'recording.ts');
   const name = Array.from(job.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')).slice(0, 48).join('');
   const output = path.join(directory, `${name} [${job.live ? 'Live' : 'Live-Clip'} ${job.id.slice(0, 8)}].mp4`);
   const args = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-y'];
@@ -719,7 +725,9 @@ function processQueue() {
       .finally(async () => {
         job.process = null;
         if (job.liveClip || (job.live && job.status === 'complete')) {
-          await fs.rm(path.join(DOWNLOAD_ROOT, job.id, 'recording.ts'), { force: true }).catch(() => {});
+          const dir = path.join(DOWNLOAD_ROOT, job.id);
+          await fs.rm(path.join(dir, job.clipInput || 'recording.ts'), { force: true }).catch(() => {});
+          if (job.live) await fs.rm(path.join(dir, 'recording.m3u8'), { force: true }).catch(() => {});
           job.dvr = null;
         }
         if (job.liveClip) exportingClip = false;
@@ -762,6 +770,7 @@ app.post('/api/info', async (request, response) => {
       sourceUrl: live && /^youtube$/i.test(data.extractor_key || data.extractor)
         ? `https://www.youtube.com/watch?v=${liveId}` : input,
       liveId,
+      uploader: data.uploader || data.channel,
       dvr: replay && { formats, releaseTimestamp, start: replay.start, end: replay.end, measuredAt: Date.now() },
       expiresAt: Date.now() + 30 * 60 * 1000
     });
@@ -849,6 +858,7 @@ app.post('/api/downloads', (request, response) => {
     const job = enqueue({
       url,
       live, liveClip, liveId: session?.liveId, dvr, recordingDuration,
+      uploader: session?.uploader,
       controller: dvr ? new AbortController() : null,
       sourceUrl: session?.sourceUrl || url,
       title: String(request.body?.title || 'Neuer Download').slice(0, 300),
@@ -878,8 +888,8 @@ app.post('/api/downloads', (request, response) => {
 app.post('/api/downloads/:id/clip', async (request, response) => {
   const source = jobs.get(request.params.id);
   if (!source) return response.status(404).json({ error: 'Aufnahme nicht gefunden.' });
-  if (!source.live || source.status !== 'recording') {
-    return response.status(409).json({ error: 'Die Aufnahme läuft nicht mehr.' });
+  if (!source.live || !['recording', 'complete'].includes(source.status)) {
+    return response.status(409).json({ error: 'Die Aufnahme lässt sich gerade nicht schneiden.' });
   }
   let clip;
   try {
@@ -889,16 +899,18 @@ app.post('/api/downloads/:id/clip', async (request, response) => {
   }
   const id = randomUUID();
   const directory = path.join(DOWNLOAD_ROOT, id);
+  const clipInput = source.status === 'complete' ? 'recording.mp4' : 'recording.ts';
+  const input = source.filePath || path.join(DOWNLOAD_ROOT, source.id, clipInput);
   await fs.mkdir(directory);
   try {
     // Keep the growing file available to this export even if recording stops.
-    await fs.link(path.join(DOWNLOAD_ROOT, source.id, 'recording.ts'), path.join(directory, 'recording.ts'));
+    await fs.link(input, path.join(directory, clipInput));
   } catch {
     await fs.rmdir(directory);
     return response.status(409).json({ error: 'Die Aufnahme ist nicht mehr verfügbar.' });
   }
   response.status(202).json(enqueue({
-    id, clip, liveClip: true, mode: 'video', url: source.url, title: source.title,
+    id, clip, clipInput, sourceJobId: source.id, liveClip: true, mode: 'video', url: source.url, title: source.title,
     thumbnail: source.thumbnail, formatLabel: source.formatLabel
   }));
 });
@@ -916,6 +928,24 @@ app.post('/api/downloads/:id/stop', (request, response) => {
   }
   if (job.status !== 'stopping') stopRecording(job);
   response.status(202).json(serializeJob(job));
+});
+
+app.get('/api/downloads/:id/studio/:file', (request, response) => {
+  const { id, file } = request.params;
+  const job = jobs.get(id);
+  if (!job?.live) return response.sendStatus(404);
+  response.set('Cache-Control', 'no-store');
+  if (file === 'recording.mp4' && job.status === 'complete') {
+    return response.type('video/mp4').sendFile(job.filePath);
+  }
+  if (!['recording', 'stopping', 'processing'].includes(job.status)
+    || !['recording.m3u8', 'recording.ts'].includes(file)) return response.sendStatus(404);
+
+  // The event playlist points to byte ranges in the same growing TS file.
+  response.type(file.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl');
+  response.sendFile(path.join(DOWNLOAD_ROOT, id, file), { lastModified: false }, (error) => {
+    if (error && !response.headersSent && !response.destroyed) response.sendStatus(error.statusCode || 404);
+  });
 });
 
 app.get('/api/downloads/:id/file', async (request, response) => {

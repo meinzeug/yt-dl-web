@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 // application's FFmpeg process to verify that a stopped clip is downloadable.
 const fakeDownloader = `#!/usr/bin/env node
 const fs = require('node:fs');
+const path = require('node:path');
 const args = process.argv.slice(2);
 const url = new URL(args.at(-1));
 const tiktok = url.hostname === 'www.tiktok.com';
@@ -29,12 +30,14 @@ if (args.includes('--dump-single-json')) {
   }));
 } else {
   const output = args[args.indexOf('-o') + 1];
-  fs.copyFileSync(__dirname + '/sample.ts', output);
+  const stream = path.join(path.dirname(output), 'recording.ts');
+  fs.copyFileSync(__dirname + '/recording.ts', stream);
+  fs.copyFileSync(__dirname + '/recording.m3u8', output);
   if (!args.some(arg => arg.includes('-t 2'))) {
     process.on('SIGINT', () => process.exit(0));
     setTimeout(() => process.exit(1), 15000);
   }
-  console.log('out_time_us=2000000\\ntotal_size=' + fs.statSync(output).size + '\\nprogress=continue');
+  console.log('out_time_us=2000000\\ntotal_size=' + fs.statSync(stream).size + '\\nprogress=continue');
 }`;
 
 let server;
@@ -47,8 +50,9 @@ before(async () => {
   await writeFile(executable, fakeDownloader, { mode: 0o700 });
   execFileSync('ffmpeg', [
     '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=10',
-    '-f', 'lavfi', '-i', 'sine', '-t', '2', '-c:v', 'mpeg2video', '-c:a', 'aac',
-    '-f', 'mpegts', path.join(directory, 'sample.ts')
+    '-f', 'lavfi', '-i', 'sine', '-t', '2', '-c:v', 'libx264', '-c:a', 'aac',
+    '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'event',
+    '-hls_flags', 'single_file+omit_endlist', path.join(directory, 'recording.m3u8')
   ]);
   process.env.YTDLP_BIN = executable;
   delete process.env.YTDLP_COOKIES;
@@ -81,11 +85,11 @@ async function request(endpoint, method = 'GET', status = 200, body) {
   return data;
 }
 
-async function waitForJob(id, status) {
-  const deadline = Date.now() + 5000;
+async function waitForJob(id, status, ready = () => true) {
+  const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const job = await request(`/api/downloads/${id}`);
-    if (job.status === status) return job;
+    if (job.status === status && ready(job)) return job;
     assert.notEqual(job.status, 'error', job.error);
     await delay(40);
   }
@@ -96,21 +100,60 @@ test('YouTube-Kanal aufnehmen, währenddessen einen Clip schneiden und die Aufna
   const media = await request('/api/info', 'POST', 200, { url: 'https://www.youtube.com/@BerlinBerlinTV' });
   assert.equal(media.live, true);
   const { id } = await request('/api/downloads', 'POST', 202, { ...media, mode: 'video', quality: '720' });
-  const job = await waitForJob(id, 'recording');
+  // The file monitor and FFmpeg progress pipe can report in either order.
+  const job = await waitForJob(id, 'recording', (item) => item.size > 0 && item.elapsedSeconds > 0);
   assert.equal(job.live, true);
   assert.ok(job.size > 0);
   assert.equal(job.elapsedSeconds, 2);
+  assert.equal(job.recordingDuration, null);
   assert.equal(job.downloadUrl, null);
+  const studio = `${base}/api/downloads/${id}/studio/recording`;
+  const playlist = await fetch(studio + '.m3u8');
+  assert.equal(playlist.status, 200);
+  assert.match(playlist.headers.get('content-type'), /application\/(?:vnd\.apple\.mpegurl|x-mpegurl)/i);
+  assert.match(playlist.headers.get('cache-control'), /no-store/i);
+  const text = await playlist.text();
+  assert.match(text, /^#EXT-X-BYTERANGE:\d+@0$/m);
+  assert.match(text, /^recording\.ts$/m);
+  const sample = await readFile(path.join(directory, 'recording.ts'));
+  await verifyRange(studio + '.ts', sample);
   const clipEndpoint = `/api/downloads/${id}/clip`;
   await request(clipEndpoint, 'POST', 400, { clipStart: '0', clipEnd: '3' });
   const clip = await request(clipEndpoint, 'POST', 202, { clipStart: '0', clipEnd: '1' });
   assert.notEqual(clip.id, id);
+  assert.equal(clip.sourceJobId, id);
   assert.ok(clip.clipLabel);
   await verifyMp4(await waitForJob(clip.id, 'complete'), 1);
+  await verifyNoPreview(clip.id);
   assert.equal((await request(`/api/downloads/${id}`)).status, 'recording');
   await request(`/api/downloads/${id}/stop`, 'POST', 202);
-  await verifyMp4(await waitForJob(id, 'complete'), 2);
+  const recording = await verifyMp4(await waitForJob(id, 'complete'), 2);
+  await verifyNoPreview(id);
+  const secondClip = await request(clipEndpoint, 'POST', 202, { clipStart: '1', clipEnd: '2' });
+  assert.equal(secondClip.sourceJobId, id);
+  await verifyMp4(await waitForJob(secondClip.id, 'complete'), 1);
+  await request(`/api/downloads/${secondClip.id}`, 'DELETE', 204);
+  // The original must still be readable after the clip and its hard link are gone.
+  const headers = await verifyRange(studio + '.mp4', recording);
+  assert.match(headers.get('content-type'), /video\/mp4/i);
+  assert.doesNotMatch(headers.get('content-disposition') || '', /attachment/i);
 });
+
+async function verifyNoPreview(id) {
+  for (const ext of ['m3u8', 'ts']) {
+    const response = await fetch(`${base}/api/downloads/${id}/studio/recording.${ext}`);
+    assert.equal(response.status, 404);
+    await response.body?.cancel();
+  }
+}
+
+async function verifyRange(url, expected) {
+  const response = await fetch(url, { headers: { Range: 'bytes=188-375' } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('content-range'), `bytes 188-375/${expected.length}`);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), expected.subarray(188, 376));
+  return response.headers;
+}
 
 async function verifyMp4(finished, expectedDuration) {
   const response = await fetch(base + finished.downloadUrl);
@@ -124,11 +167,12 @@ async function verifyMp4(finished, expectedDuration) {
   ], { input: video }));
   assert.deepEqual(info.streams.map(stream => stream.codec_type), ['video', 'audio']);
   assert.ok(Math.abs(Number(info.format.duration) - expectedDuration) < 0.3);
+  return video;
 }
 
 test('YouTube-Rückschau ab Sendebeginn ohne vorherige Aufnahme als MP4 speichern', async (t) => {
   const originalFetch = globalThis.fetch;
-  const sample = await readFile(path.join(directory, 'sample.ts'));
+  const sample = await readFile(path.join(directory, 'recording.ts'));
   const playlist = [
     '#EXTM3U', '#EXT-X-MEDIA-SEQUENCE:0', '#EXTINF:2.0,',
     'https://test.googlevideo.com/first.ts?signature=fake-dvr-key',
@@ -160,6 +204,7 @@ test('TikTok-Profil mit Zeitlimit aufnehmen und eine weitere Aufnahme verwerfen'
   const media = await request('/api/info', 'POST', 200, { url: 'https://www.tiktok.com/@demo' });
   assert.equal(media.live, true);
   const timed = await request('/api/downloads', 'POST', 202, { ...media, recordingDuration: '00:02' });
+  assert.equal(timed.recordingDuration, 2);
   assert.ok((await waitForJob(timed.id, 'complete')).size > 0);
   const { id } = await request('/api/downloads', 'POST', 202, media);
   await waitForJob(id, 'recording');

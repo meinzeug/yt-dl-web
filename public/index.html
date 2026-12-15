@@ -5,8 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Videos und Audios herunterladen oder Livestreams von YouTube und TikTok lokal aufnehmen.">
     <title>Pull — Downloads und Live-Aufnahmen</title>
-    <link rel="stylesheet" href="/styles.css?v=20261215-1">
-    <script src="/app.js?v=20261215-1" defer></script>
+    <link rel="stylesheet" href="/styles.css?v=20261215-2">
+    <link rel="stylesheet" href="/studio.css">
+    <script src="/vendor/hls.js" defer></script>
+    <script src="/studio.js" defer></script>
+    <script src="/app.js?v=20261215-2" defer></script>
   </head>
   <body>
     <div class="noise" aria-hidden="true"></div>
@@ -243,21 +246,121 @@
       <p>Nur Inhalte herunterladen, für die du die nötigen Rechte besitzt.</p>
     </footer>
 
-    <dialog id="clip-dialog" aria-labelledby="clip-dialog-title">
-      <form id="clip-form">
-        <h2 id="clip-dialog-title">Ausschnitt aus der Aufnahme</h2>
-        <p id="clip-dialog-hint"></p>
-        <div class="time-grid">
-          <label>Von<input id="local-clip-start" type="text" placeholder="00:00" required></label>
-          <span class="time-arrow" aria-hidden="true">→</span>
-          <label>Bis<input id="local-clip-end" type="text" placeholder="01:30" required></label>
+    <dialog id="studio" aria-labelledby="studio-name">
+      <div class="studio-shell">
+        <div class="studio-top">
+          <div class="studio-brand">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6m4.5-9v12M12 3v18m4.5-15v12M21 9v6"/></svg>
+            <b>PULL</b><span id="studio-name">Aufnahmestudio</span>
+          </div>
+          <button id="studio-back" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>Zur Übersicht
+          </button>
         </div>
-        <p id="clip-error" role="alert"></p>
-        <div class="item-actions">
-          <button type="button" class="item-button" id="close-clip">Abbrechen</button>
-          <button type="submit" class="item-button" id="create-clip">Ausschnitt erstellen</button>
+
+        <div class="studio-heading">
+          <div class="studio-source">
+            <div class="studio-meta"><span id="studio-channel"></span><span id="studio-details"></span></div>
+            <h2 id="studio-title" tabindex="-1" autofocus></h2>
+          </div>
+          <div class="studio-recorder">
+            <div class="studio-clock">
+              <span id="studio-status" role="status"></span>
+              <strong id="studio-time">00:00:00</strong>
+            </div>
+            <button type="button" id="studio-stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>Stoppen &amp; speichern</button>
+            <a id="studio-save" download hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>Aufnahme speichern</a>
+          </div>
         </div>
-      </form>
+        <p id="studio-alert" role="alert" hidden></p>
+
+        <div class="studio-grid">
+          <div class="studio-left">
+            <section id="studio-monitor" aria-label="Videovorschau">
+              <div class="studio-frame">
+                <video id="studio-video" muted playsinline preload="auto" aria-label="Aufnahme im Studio"></video>
+                <div id="studio-wait" role="status">
+                  <i aria-hidden="true"></i>
+                  <span id="studio-message">Verbindung zum Stream wird aufgebaut …</span>
+                  <button type="button" id="studio-retry" hidden>Vorschau neu laden</button>
+                </div>
+                <div class="studio-overlays" hidden>
+                  <span id="studio-view"></span><span id="studio-resolution"></span>
+                </div>
+              </div>
+              <div class="studio-controls">
+                <button id="studio-play" type="button" title="Vorschau abspielen oder pausieren (Leertaste)" aria-label="Vorschau abspielen">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path id="studio-play-icon" d="M6 4v16l13-8Z"/></svg>
+                </button>
+                <button id="studio-rewind" type="button" aria-label="10 Sekunden zurück" title="10 Sekunden zurück"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6"/></svg><b>10</b></button>
+                <output id="studio-position">00:00:00</output>
+                <button id="studio-edge" type="button" title="Zur aktuellen Wiedergabeposition springen">Zum Livebild</button>
+                <span class="studio-spacer"></span>
+                <div id="studio-level" hidden title="Audiopegel der Vorschau">
+                  <meter min="-60" max="0" value="-60" aria-label="Audiopegel in Dezibel"></meter>
+                  <span></span>
+                </div>
+                <button id="studio-mute" type="button" title="Ton einschalten" aria-label="Ton einschalten">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9Z"/><path id="studio-sound-icon" d="m16 10 5 5m0-5-5 5"/></svg>
+                </button>
+                <input type="range" min="0" max="1" value="0" step="0.05" id="studio-volume" aria-label="Lautstärke der Vorschau">
+                <button id="studio-full" type="button" title="Vollbild" aria-label="Vollbild umschalten">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/></svg>
+                </button>
+              </div>
+            </section>
+
+            <section class="studio-panel studio-timeline" aria-label="Zeitleiste der Aufnahme">
+              <div class="studio-panel-title">
+                <h3>Zeitleiste</h3>
+                <button id="studio-mark" type="button" title="Marke an der Abspielposition setzen (M)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h14l-3 5 3 5H5"/></svg>Marke setzen <kbd>M</kbd>
+                </button>
+              </div>
+              <div id="studio-track">
+                <div id="studio-selection"></div>
+                <div id="studio-pins"></div>
+                <input type="range" id="studio-seek" min="0" max="1" value="0" step="0.1" aria-label="Position in der Aufnahme">
+              </div>
+              <div class="studio-ticks" aria-hidden="true"><span>00:00:00</span><span></span><span></span><span></span><span></span></div>
+              <div id="studio-markers"></div>
+            </section>
+          </div>
+
+          <aside class="studio-right" aria-label="Schnitt und Export">
+            <section class="studio-panel studio-editor">
+              <div class="studio-panel-title">
+                <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8 8 12 12M8 16 20 4"/></svg>Ausschnitt</h3>
+                <output id="studio-duration" aria-label="Länge des Ausschnitts">00:00:00</output>
+              </div>
+              <p>Spule in der Vorschau zur gewünschten Stelle und setze Anfang und Ende.</p>
+              <div class="studio-inout">
+                <label for="studio-in">Von</label>
+                <input id="studio-in" type="text" value="00:00:00" autocomplete="off" spellcheck="false">
+                <button id="studio-set-in" type="button" title="Anfang an der Abspielposition setzen (I)" aria-label="Anfang an der Abspielposition setzen">Setzen <kbd>I</kbd></button>
+                <label for="studio-out">Bis</label>
+                <input id="studio-out" type="text" value="00:00:00" autocomplete="off" spellcheck="false">
+                <button id="studio-set-out" type="button" title="Ende an der Abspielposition setzen (O)" aria-label="Ende an der Abspielposition setzen">Setzen <kbd>O</kbd></button>
+              </div>
+              <div class="studio-presets">
+                <button type="button" data-last="30">Letzte 30 Sek.</button>
+                <button type="button" data-last="60">Letzte Minute</button>
+              </div>
+              <button type="button" id="studio-audition"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 12 8-12 8Z"/></svg><span>Auswahl abspielen</span></button>
+              <button type="button" id="studio-export">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>Clip exportieren
+              </button>
+              <div id="studio-feedback" role="status"></div>
+            </section>
+
+            <section class="studio-panel studio-clips">
+              <div class="studio-panel-title"><h3>Meine Clips</h3><b id="studio-count">0</b></div>
+              <div id="studio-exports"></div>
+            </section>
+          </aside>
+        </div>
+        <p id="studio-hint">Du kannst zur Übersicht zurückkehren. Die Aufnahme läuft weiter.</p>
+      </div>
     </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </body>

@@ -21,7 +21,16 @@ Füge einen Stream-Link, einen YouTube-Kanal wie `https://www.youtube.com/@Berli
 
 - **Ab jetzt aufnehmen** startet eine Aufnahme in der gewählten Videoqualität. Lass die Dauer leer oder gib zum Beispiel `15:00` für 15 Minuten ein. **Stoppen & speichern** schließt die MP4-Datei ab. **Verwerfen** löscht die Aufnahme nach Bestätigung.
 - **Live-Ausschnitt** speichert einen bereits gesendeten Abschnitt direkt aus der YouTube-Rückschau. Wähle zum Beispiel `00:00` bis `00:30` für die ersten 30 Sekunden, oder nutze **Letzte 30 Sek.** und **Letzte Minute**. Die Zeiten zählen ab Sendebeginn. Eine eigene Aufnahme muss dafür nicht laufen. Wie weit du zurückgehen kannst, hängt vom angezeigten Zeitfenster des Streams ab.
-- **Ausschnitt** in einer laufenden Aufnahme erstellt eine zweite MP4-Datei, während die Aufnahme weiterläuft. Hier zählen die Zeiten ab dem lokalen Aufnahmebeginn. Das funktioniert auch bei TikTok und wenn YouTube keine Rückschau anbietet.
+- **Ausschnitt** im Aufnahmestudio erstellt eine zweite MP4-Datei aus deiner eigenen Aufnahme. Hier zählen die Zeiten ab dem lokalen Aufnahmebeginn. Das funktioniert auch bei TikTok und wenn YouTube keine Rückschau anbietet.
+
+### Aufnahmestudio
+
+Nach **Aufnahme starten** öffnet sich das Studio automatisch. Das erste Bild erscheint, sobald FFmpeg den ersten Abschnitt geschrieben hat. Die Vorschau läuft mit einigen Sekunden Verzögerung und startet stumm. Lautstärke, Pause und Zurückspulen ändern nur die Vorschau. **Zum Livebild** bringt dich zur aktuellen Wiedergabe zurück.
+
+1. Spule auf der Zeitleiste an die gewünschte Stelle. Mit **M** merkst du dir eine Position, mit **I** und **O** setzt du Anfang und Ende eines Clips. Du kannst die Zeiten auch direkt eingeben.
+2. Prüfe den Bereich mit **Auswahl abspielen** und wähle **Clip exportieren**. Unter **Meine Clips** kannst du die fertigen MP4-Dateien speichern. Die Aufnahme läuft dabei weiter.
+3. Mit **Zur Übersicht** oder **Esc** verlässt du das Studio. In der Warteschlange bringt dich **Studio öffnen** zurück. Marken und Schnittzeiten bleiben beim Neuladen im selben Tab erhalten.
+4. **Stoppen & speichern** schließt die Aufnahme ab. Im Studio kannst du die fertige Datei ansehen, speichern und weitere Clips daraus erstellen.
 
 Zeiten kannst du in Sekunden, `MM:SS` oder `HH:MM:SS` eingeben. Lass den Server während der Aufnahme laufen. Du kannst den Tab schließen und die Warteschlange später wieder öffnen. Beim Speichern wird vorübergehend Platz für die Aufnahme und die fertige MP4-Datei benötigt. Ist die Analyse älter als 30 Minuten, analysiere den Link vor einer neuen Aufnahme oder Rückschau erneut.
 

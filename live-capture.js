@@ -29,16 +29,27 @@ export async function captureLive(job, command, baseArgs, rawPath) {
   }
 
   const limit = job.recordingDuration ? ` -t ${job.recordingDuration}` : '';
+  // FFmpeg derives the single transport stream from the playlist basename.
+  const playlist = rawPath.replace(/\.ts$/, '.m3u8');
+  const hls = '-f hls -hls_time 2 -hls_flags single_file -hls_playlist_type event -hls_list_size 0';
   const detached = process.platform !== 'win32';
   const child = spawn(command, [
     ...baseArgs, '--no-playlist', '--no-warnings', '--no-progress',
     '--match-filter', `is_live & id = ${job.liveId}`, '--no-live-from-start',
-    '--downloader', 'ffmpeg', '--downloader-args', `ffmpeg_o:-progress pipe:1 -nostats -f mpegts${limit}`,
-    '--fixup', 'never', '--no-part', '-o', rawPath, '-f', liveFormat(job.quality),
+    '--downloader', 'ffmpeg', '--downloader-args', `ffmpeg_o:-progress pipe:1 -nostats ${hls}${limit}`,
+    '--fixup', 'never', '--no-part', '-o', playlist, '-f', liveFormat(job.quality),
     ...job.authenticationArgs, job.sourceUrl
   ], { detached, stdio: ['ignore', 'pipe', 'ignore'] });
   job.process = child;
   createInterface({ input: child.stdout }).on('line', (line) => readProgress(job, line));
+  // FFmpeg reports total_size=N/A for HLS. The .ts file grows as segments close.
+  const sizeMonitor = setInterval(async () => {
+    const file = await stat(rawPath).catch(() => null);
+    if (job.process !== child || !file?.size) return;
+    job.size = file.size;
+    if (job.status === 'starting') job.status = 'recording';
+  }, 1_000);
+  sizeMonitor.unref();
 
   let escalation;
   function signalGroup(signal) {
@@ -67,6 +78,7 @@ export async function captureLive(job, command, baseArgs, rawPath) {
     if (code !== 0 && !escalation) signalGroup('SIGKILL');
   });
   const code = await new Promise((resolve) => child.once('close', resolve));
+  clearInterval(sizeMonitor);
   clearTimeout(escalation);
   job.process = null;
   delete job.stopCapture;

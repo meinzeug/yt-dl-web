@@ -29,7 +29,7 @@ command -v ffmpeg >/dev/null 2>&1 || fail "ffmpeg ist nicht installiert."
 printf '\nPULL — Video Downloader\n'
 printf '%s\n' '─────────────────────────'
 
-if [[ ! -d node_modules/express ]]; then
+if [[ ! -d node_modules/express || ! -f node_modules/hls.js/dist/hls.light.min.js ]]; then
   printf 'Installiere die benötigten Pakete …\n'
   npm install
 fi
