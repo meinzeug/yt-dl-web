@@ -1,0 +1,86 @@
+import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
+
+function liveFormat(quality) {
+  const limit = ['2160', '1440', '1080', '720', '480'].includes(quality)
+    ? `[height<=?${quality}]` : '';
+  // TikTok can omit the height or provide only a combined FLV stream.
+  const preferred = `b[protocol^=m3u8]${limit}/b${limit}/bv${limit}+ba`;
+  return limit ? `${preferred}/b/bv+ba` : preferred;
+}
+
+function readProgress(job, line) {
+  const match = /^(out_time_us|total_size)=(\d+)$/.exec(line);
+  if (!match) return;
+  const value = Number(match[2]);
+  if (!Number.isSafeInteger(value) || value <= 0) return;
+  if (match[1] === 'total_size') job.size = Math.max(job.size || 0, value);
+  else job.elapsedSeconds = Math.max(job.elapsedSeconds || 0, value / 1e6);
+  if (job.status === 'starting') job.status = 'recording';
+}
+
+export async function captureLive(job, command, baseArgs, rawPath) {
+  if (job.status === 'cancelled') return;
+  const stoppedEarly = 'Die Aufnahme wurde vor dem ersten Stream-Datenpaket gestoppt.';
+  if (job.status === 'stopping') throw new Error(stoppedEarly);
+  if (typeof job.liveId !== 'string' || !/^[\w-]{1,128}$/.test(job.liveId)) {
+    throw new Error('Ungültige Livestream-ID. Bitte analysiere den Link erneut.');
+  }
+
+  const limit = job.recordingDuration ? ` -t ${job.recordingDuration}` : '';
+  const detached = process.platform !== 'win32';
+  const child = spawn(command, [
+    ...baseArgs, '--no-playlist', '--no-warnings', '--no-progress',
+    '--match-filter', `is_live & id = ${job.liveId}`, '--no-live-from-start',
+    '--downloader', 'ffmpeg', '--downloader-args', `ffmpeg_o:-progress pipe:1 -nostats -f mpegts${limit}`,
+    '--fixup', 'never', '--no-part', '-o', rawPath, '-f', liveFormat(job.quality),
+    ...job.authenticationArgs, job.sourceUrl
+  ], { detached, stdio: ['ignore', 'pipe', 'ignore'] });
+  job.process = child;
+  createInterface({ input: child.stdout }).on('line', (line) => readProgress(job, line));
+
+  let escalation;
+  function signalGroup(signal) {
+    if (!child.pid) return;
+    try {
+      if (detached) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+  job.stopCapture = (discard = false) => {
+    if (escalation && !discard) return;
+    clearTimeout(escalation);
+    // On SIGINT yt-dlp asks FFmpeg to finish the current file via stdin.
+    if (discard) signalGroup('SIGTERM');
+    else child.kill('SIGINT');
+    escalation = setTimeout(() => signalGroup('SIGKILL'), discard ? 2_000 : 10_000);
+    escalation.unref();
+  };
+
+  let failedToStart = false;
+  child.once('error', () => { failedToStart = true; });
+  child.once('exit', (code) => {
+    // An unexpected yt-dlp exit can leave FFmpeg holding the stdout pipe open.
+    if (code !== 0 && !escalation) signalGroup('SIGKILL');
+  });
+  const code = await new Promise((resolve) => child.once('close', resolve));
+  clearTimeout(escalation);
+  job.process = null;
+  delete job.stopCapture;
+
+  if (job.status === 'cancelled') return;
+  if (failedToStart) throw new Error('yt-dlp konnte nicht gestartet werden.');
+  const file = await stat(rawPath).catch(() => null);
+  if (!file?.size) {
+    throw new Error(job.status === 'stopping' ? stoppedEarly
+      : 'Keine Stream-Daten empfangen. Prüfe, ob der Stream noch live ist, und analysiere den Link erneut.');
+  }
+  job.size = file.size;
+  job.elapsedSeconds = Math.round(job.elapsedSeconds);
+  if (code !== 0) {
+    job.warning = 'Die Aufnahme wurde unterbrochen. Der empfangene Teil wurde gespeichert.';
+  }
+}

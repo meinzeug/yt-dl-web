@@ -7,6 +7,8 @@ import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { captureLive } from './live-capture.js';
+import { downloadDvrClip, getDvrFormats, liveInputUrl, readPlaylist } from './live-dvr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOWNLOAD_ROOT = path.join(__dirname, 'downloads');
@@ -21,6 +23,8 @@ const jobs = new Map();
 const authSessions = new Map();
 const queue = [];
 let activeDownloads = 0;
+let exportingClip = false;
+let shuttingDown = false;
 let preferredAuthenticationArgs = null;
 
 app.disable('x-powered-by');
@@ -165,6 +169,10 @@ function serializeJob(job) {
     title: job.title,
     thumbnail: job.thumbnail,
     mode: job.mode,
+    live: job.live,
+    liveClip: Boolean(job.liveClip),
+    elapsedSeconds: Math.floor(job.elapsedSeconds),
+    warning: job.warning || null,
     formatLabel: job.formatLabel,
     clipLabel: job.clip?.label || null,
     status: job.status,
@@ -268,14 +276,23 @@ async function getAuthenticationCandidates() {
   });
 }
 
-function getYtDlpBaseArgs() {
-  return [
+function getYtDlpBaseArgs(url) {
+  const args = [
     '--ignore-config',
     '--js-runtimes',
-    'node',
+    `node:${process.execPath}`,
     '--remote-components',
     'ejs:github'
   ];
+
+  const hostname = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
+  if (/(^|\.)tiktokv?\.com$/.test(hostname)) {
+    args.push('--plugin-dirs', path.join(__dirname, 'yt-dlp-plugins'));
+    // TikTok rejects yt-dlp's default User-Agent (yt-dlp/yt-dlp#17604).
+    // Use the same browser identity for extraction and the subsequent download.
+    args.push('--user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36');
+  }
+  return args;
 }
 
 function parseTimecode(value, fieldName) {
@@ -333,8 +350,9 @@ function getSubtitleLanguage(value) {
 }
 
 function buildDownloadArgs(job, outputTemplate, { includeClip = true } = {}) {
+  const sourceUrl = job.sourceUrl || job.url;
   const base = [
-    ...getYtDlpBaseArgs(),
+    ...getYtDlpBaseArgs(sourceUrl),
     '--newline',
     '--no-playlist',
     '--no-warnings',
@@ -377,11 +395,11 @@ function buildDownloadArgs(job, outputTemplate, { includeClip = true } = {}) {
 
   if (job.mode === 'audio') {
     const audio = getAudioFormat(job.audioFormat);
-    return [...base, '-x', '--audio-format', audio.value, '--audio-quality', '0', job.url];
+    return [...base, '-x', '--audio-format', audio.value, '--audio-quality', '0', sourceUrl];
   }
 
   const video = getVideoFormat(job.quality);
-  return [...base, '-f', video.selector, '--merge-output-format', 'mp4', job.url];
+  return [...base, '-f', video.selector, '--merge-output-format', 'mp4', sourceUrl];
 }
 
 async function fetchMediaInfo(url) {
@@ -391,7 +409,7 @@ async function fetchMediaInfo(url) {
   for (const authenticationArgs of candidates) {
     try {
       const result = await runCommand(YTDLP_BIN, [
-        ...getYtDlpBaseArgs(),
+        ...getYtDlpBaseArgs(url),
         '--dump-single-json',
         '--no-playlist',
         '--no-warnings',
@@ -407,6 +425,9 @@ async function fetchMediaInfo(url) {
     }
   }
 
+  if (/(^|\.)tiktokv?\.com$/.test(new URL(url).hostname)) {
+    throw new Error('TikTok verlangt eine gültige Anmeldung. Melde dich im Browser an und versuche es erneut.');
+  }
   const detail = lastAuthenticationError?.message || 'YouTube hat alle verfügbaren Sitzungen abgelehnt.';
   throw new Error(`Keine gültige YouTube-Sitzung gefunden. ${detail}`);
 }
@@ -445,6 +466,12 @@ function consumeLines(stream, callback) {
 async function runDownload(job) {
   const jobDirectory = path.join(DOWNLOAD_ROOT, job.id);
   await fs.mkdir(jobDirectory, { recursive: true });
+  if (job.status === 'cancelled') return;
+  if (job.live || job.liveClip) {
+    const file = await runLiveJob(job, jobDirectory);
+    if (job.status !== 'cancelled') await completeDownload(job, file);
+    return;
+  }
   const outputTemplate = path.join(jobDirectory, '%(title).160B [%(id)s].%(ext)s');
 
   let useLocalTrim = Boolean(job.clip && /^generic$/i.test(job.extractor));
@@ -486,7 +513,12 @@ async function runDownload(job) {
 
   if (job.status === 'cancelled') return;
 
+  await completeDownload(job, finalPath);
+}
+
+async function completeDownload(job, finalPath) {
   const stat = await fs.stat(finalPath);
+  if (job.status === 'cancelled') return;
   job.filePath = finalPath;
   job.size = stat.size;
   job.status = 'complete';
@@ -494,6 +526,24 @@ async function runDownload(job) {
   job.speed = 0;
   job.eta = 0;
   job.finishedAt = new Date().toISOString();
+}
+
+async function runLiveJob(job, directory) {
+  const raw = path.join(directory, 'recording.ts');
+  const name = Array.from(job.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')).slice(0, 48).join('');
+  const output = path.join(directory, `${name} [${job.live ? 'Live' : 'Live-Clip'} ${job.id.slice(0, 8)}].mp4`);
+  const args = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-y'];
+  if (job.live) {
+    await captureLive(job, YTDLP_BIN, getYtDlpBaseArgs(job.sourceUrl), raw);
+    args.push('-i', raw, '-c', 'copy');
+  } else {
+    const offset = job.dvr ? await downloadDvrClip(job, raw) : job.clip.start;
+    args.push('-ss', String(offset), '-i', raw, '-t', String(job.clip.end - job.clip.start),
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-c:a', 'aac', '-b:a', '192k');
+  }
+  if (job.status === 'cancelled') return;
+  await runFfmpegForJob(job, [...args, '-map', '0:v:0', '-map', '0:a:0?', '-movflags', '+faststart', output]);
+  return output;
 }
 
 function runYtDlpDownload(job, args) {
@@ -636,12 +686,29 @@ async function trimLocalClip(job, inputPath) {
   return outputPath;
 }
 
+function enqueue(options) {
+  const job = {
+    id: randomUUID(), status: 'queued', progress: 0, speed: 0, eta: null, size: 0,
+    error: null, filePath: null, process: null, createdAt: new Date().toISOString(),
+    finishedAt: null, elapsedSeconds: 0, live: false, ...options
+  };
+  jobs.set(job.id, job);
+  queue.push(job);
+  processQueue();
+  return serializeJob(job);
+}
+
 function processQueue() {
-  while (activeDownloads < MAX_CONCURRENT_DOWNLOADS && queue.length > 0) {
-    const job = queue.shift();
-    if (!job || job.status !== 'queued') continue;
-    activeDownloads += 1;
-    runDownload(job)
+  // A bounded export slot keeps clips usable even when both recorders are busy.
+  while (!shuttingDown) {
+    const index = queue.findIndex((job) => job.liveClip ? !exportingClip : activeDownloads < MAX_CONCURRENT_DOWNLOADS);
+    if (index < 0) return;
+    const [job] = queue.splice(index, 1);
+    if (job.liveClip) exportingClip = true;
+    else activeDownloads += 1;
+    if (job.live) job.status = 'starting';
+    if (job.liveClip) job.status = 'downloading';
+    job.done = runDownload(job)
       .catch((error) => {
         if (job.status !== 'cancelled') {
           job.status = 'error';
@@ -649,9 +716,14 @@ function processQueue() {
           job.finishedAt = new Date().toISOString();
         }
       })
-      .finally(() => {
+      .finally(async () => {
         job.process = null;
-        activeDownloads -= 1;
+        if (job.liveClip || (job.live && job.status === 'complete')) {
+          await fs.rm(path.join(DOWNLOAD_ROOT, job.id, 'recording.ts'), { force: true }).catch(() => {});
+          job.dvr = null;
+        }
+        if (job.liveClip) exportingClip = false;
+        else activeDownloads -= 1;
         processQueue();
       });
   }
@@ -669,12 +741,28 @@ app.get('/api/health', async (request, response) => {
 app.post('/api/info', async (request, response) => {
   try {
     const url = validateMediaUrl(request.body?.url);
-    const { stdout, authenticationArgs } = await fetchMediaInfo(url);
+    const input = liveInputUrl(url);
+    const { stdout, authenticationArgs } = await fetchMediaInfo(input);
     const data = JSON.parse(stdout);
+    const live = data.is_live === true || data.live_status === 'is_live';
+    if (data.live_status === 'is_upcoming') throw new Error('Der Livestream hat noch nicht begonnen.');
+    if (!live && (input !== url || /\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/live\/?$/.test(new URL(url).pathname))) {
+      throw new Error('Dieser Kanal ist gerade nicht live.');
+    }
+    const liveId = live ? String(data.id || '') : null;
+    if (live && !/^[\w-]+$/.test(liveId)) throw new Error('Der Livestream konnte nicht eindeutig erkannt werden.');
+    const releaseTimestamp = Number(data.release_timestamp) || null;
+    const formats = live ? getDvrFormats(data) : [];
+    // Missing replay data must never block recording from now on.
+    const replay = formats.length ? await readPlaylist(formats.at(-1), releaseTimestamp).catch(() => null) : null;
     const authSession = randomUUID();
     authSessions.set(authSession, {
       args: authenticationArgs,
       url,
+      sourceUrl: live && /^youtube$/i.test(data.extractor_key || data.extractor)
+        ? `https://www.youtube.com/watch?v=${liveId}` : input,
+      liveId,
+      dvr: replay && { formats, releaseTimestamp, start: replay.start, end: replay.end, measuredAt: Date.now() },
       expiresAt: Date.now() + 30 * 60 * 1000
     });
     response.json({
@@ -685,10 +773,16 @@ app.post('/api/info', async (request, response) => {
       thumbnail: data.thumbnail || null,
       duration: Number(data.duration) || null,
       durationLabel: formatDuration(data.duration),
-      live: Boolean(data.is_live),
-      extractor: data.extractor_key || data.extractor || null
+      live,
+      dvr: Boolean(replay),
+      dvrStartSeconds: replay?.start ?? null,
+      liveElapsedSeconds: replay?.end ?? null,
+      extractor: data.extractor_key === 'PullTikTokLive' ? 'TikTok' : data.extractor_key || data.extractor || null
     });
   } catch (error) {
+    if (/not (?:currently )?live|livestream has ended|no live streams/i.test(error.message)) {
+      return response.status(400).json({ error: 'Dieser Kanal ist gerade nicht live.' });
+    }
     response.status(400).json({ error: error.message || 'Das Video konnte nicht analysiert werden.' });
   }
 });
@@ -706,6 +800,15 @@ app.get('/api/downloads/:id', (request, response) => {
   response.json(serializeJob(job));
 });
 
+function liveRange(body, start, end) {
+  const clip = parseClipRange(body.clipStart, body.clipEnd);
+  if (!String(body.clipStart ?? '').trim() || !Number.isSafeInteger(clip?.start)
+    || !Number.isSafeInteger(clip.end) || clip.start < start || clip.end > end) {
+    throw new Error('Bitte wähle Start und Ende im bereits verfügbaren Zeitraum.');
+  }
+  return clip;
+}
+
 app.post('/api/downloads', (request, response) => {
   try {
     const url = validateMediaUrl(request.body?.url);
@@ -715,23 +818,46 @@ app.post('/api/downloads', (request, response) => {
     const selection = mode === 'audio' ? getAudioFormat(audioFormat) : getVideoFormat(quality);
     const extractor = String(request.body?.extractor || '').slice(0, 100);
     const isYouTube = /youtube/i.test(extractor) || /(^|\.)youtu\.be$|(^|\.)youtube\.com$/i.test(new URL(url).hostname);
-    const clip = parseClipRange(request.body?.clipStart, request.body?.clipEnd);
     const authSession = authSessions.get(String(request.body?.authSession || ''));
-    const authenticationArgs = authSession
-      && authSession.expiresAt > Date.now()
-      && authSession.url === url
-      ? authSession.args
-      : getConfiguredAuthenticationArgs();
-    const job = {
-      id: randomUUID(),
+    const session = authSession?.url === url && authSession.expiresAt > Date.now() ? authSession : null;
+    const liveClip = request.body.liveClip === true;
+    const live = Boolean(session?.liveId) && !liveClip;
+    if ((liveClip || request.body.live === true || liveInputUrl(url) !== url) && !session?.liveId) {
+      throw new Error('Bitte analysiere den Livestream erneut.');
+    }
+    let dvr = null;
+    let clip;
+    if (liveClip) {
+      if (!session.dvr) throw new Error('Dieser Stream bietet keine Live-Rückschau an.');
+      const { formats, releaseTimestamp, start, end, measuredAt } = session.dvr;
+      clip = liveRange(request.body, start, end + Math.floor((Date.now() - measuredAt) / 1000));
+      const format = formats.find((item) => quality === 'best' || item.height <= Number(quality)) || formats.at(-1);
+      dvr = { format, releaseTimestamp };
+    } else {
+      clip = parseClipRange(request.body.clipStart, request.body.clipEnd);
+    }
+    const recordingDuration = parseTimecode(request.body.recordingDuration, 'Aufnahmedauer');
+    if (recordingDuration !== null && (!live || !Number.isSafeInteger(recordingDuration) || recordingDuration < 1)) {
+      throw new Error('Die Aufnahmedauer muss mindestens eine Sekunde betragen.');
+    }
+    if ((live && clip) || ((live || liveClip) && mode !== 'video')) {
+      throw new Error('Wähle für den Livestream eine Videoaufnahme oder einen Live-Ausschnitt.');
+    }
+    if (live && activeDownloads >= MAX_CONCURRENT_DOWNLOADS) {
+      return response.status(409).json({ error: 'Beide Plätze sind belegt. Bitte beende zuerst eine Aufnahme oder einen Download.' });
+    }
+    const job = enqueue({
       url,
+      live, liveClip, liveId: session?.liveId, dvr, recordingDuration,
+      controller: dvr ? new AbortController() : null,
+      sourceUrl: session?.sourceUrl || url,
       title: String(request.body?.title || 'Neuer Download').slice(0, 300),
       thumbnail: typeof request.body?.thumbnail === 'string' ? request.body.thumbnail.slice(0, 2048) : null,
       mode,
       quality,
       audioFormat,
       extractor,
-      authenticationArgs,
+      authenticationArgs: session?.args ?? getConfiguredAuthenticationArgs(),
       clip,
       tools: {
         preciseCut: request.body?.preciseCut === true,
@@ -741,25 +867,55 @@ app.post('/api/downloads', (request, response) => {
         subtitleLanguage: String(request.body?.subtitleLanguage || 'de-en'),
         removeSponsors: isYouTube && request.body?.removeSponsors === true
       },
-      formatLabel: selection.label,
-      status: 'queued',
-      progress: 0,
-      speed: 0,
-      eta: null,
-      size: 0,
-      error: null,
-      filePath: null,
-      process: null,
-      createdAt: new Date().toISOString(),
-      finishedAt: null
-    };
-    jobs.set(job.id, job);
-    queue.push(job);
-    processQueue();
-    response.status(202).json(serializeJob(job));
+      formatLabel: selection.label
+    });
+    response.status(202).json(job);
   } catch (error) {
     response.status(400).json({ error: error.message });
   }
+});
+
+app.post('/api/downloads/:id/clip', async (request, response) => {
+  const source = jobs.get(request.params.id);
+  if (!source) return response.status(404).json({ error: 'Aufnahme nicht gefunden.' });
+  if (!source.live || source.status !== 'recording') {
+    return response.status(409).json({ error: 'Die Aufnahme läuft nicht mehr.' });
+  }
+  let clip;
+  try {
+    clip = liveRange(request.body || {}, 0, source.elapsedSeconds);
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+  const id = randomUUID();
+  const directory = path.join(DOWNLOAD_ROOT, id);
+  await fs.mkdir(directory);
+  try {
+    // Keep the growing file available to this export even if recording stops.
+    await fs.link(path.join(DOWNLOAD_ROOT, source.id, 'recording.ts'), path.join(directory, 'recording.ts'));
+  } catch {
+    await fs.rmdir(directory);
+    return response.status(409).json({ error: 'Die Aufnahme ist nicht mehr verfügbar.' });
+  }
+  response.status(202).json(enqueue({
+    id, clip, liveClip: true, mode: 'video', url: source.url, title: source.title,
+    thumbnail: source.thumbnail, formatLabel: source.formatLabel
+  }));
+});
+
+function stopRecording(job) {
+  job.status = 'stopping';
+  job.stopCapture?.();
+}
+
+app.post('/api/downloads/:id/stop', (request, response) => {
+  const job = jobs.get(request.params.id);
+  if (!job) return response.status(404).json({ error: 'Aufnahme nicht gefunden.' });
+  if (!job.live || !['starting', 'recording', 'stopping'].includes(job.status)) {
+    return response.status(409).json({ error: 'Es läuft keine Aufnahme.' });
+  }
+  if (job.status !== 'stopping') stopRecording(job);
+  response.status(202).json(serializeJob(job));
 });
 
 app.get('/api/downloads/:id/file', async (request, response) => {
@@ -781,8 +937,11 @@ app.delete('/api/downloads/:id', async (request, response) => {
   if (!job) return response.status(404).json({ error: 'Download nicht gefunden.' });
 
   job.status = 'cancelled';
+  job.controller?.abort();
   const runningProcess = job.process;
-  if (runningProcess && runningProcess.exitCode === null) {
+  if (job.stopCapture) {
+    job.stopCapture(true);
+  } else if (runningProcess && runningProcess.exitCode === null) {
     runningProcess.kill('SIGTERM');
     await Promise.race([
       once(runningProcess, 'close'),
@@ -792,6 +951,7 @@ app.delete('/api/downloads/:id', async (request, response) => {
   }
   const queueIndex = queue.findIndex((queued) => queued.id === job.id);
   if (queueIndex !== -1) queue.splice(queueIndex, 1);
+  if (job.live || job.liveClip) await job.done;
   jobs.delete(job.id);
   await fs.rm(path.join(DOWNLOAD_ROOT, job.id), { recursive: true, force: true });
   response.status(204).end();
@@ -831,9 +991,22 @@ const isMainModule = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMainModule) {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`YT-DL Web läuft auf http://localhost:${PORT}`);
   });
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    server.close();
+    const recordings = [...jobs.values()].filter((job) => job.live && job.done);
+    for (const job of recordings) {
+      if (['starting', 'recording'].includes(job.status)) stopRecording(job);
+    }
+    await Promise.allSettled(recordings.map((job) => job.done));
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 export {

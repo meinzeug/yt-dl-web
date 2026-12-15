@@ -13,6 +13,17 @@ Neben YouTube funktionieren alle Plattformen, die von der installierten yt-dlp-V
 - Vorhandene oder automatisch erzeugte Untertitel einbetten
 - SponsorBlock-Segmente bei YouTube optional entfernen
 - Vorschau, Fortschritt, Warteschlange und Abbruch direkt im Browser
+- Livestreams von YouTube und TikTok als MP4 aufnehmen und während der Sendung Ausschnitte speichern
+
+## Livestreams und Ausschnitte
+
+Füge einen Stream-Link, einen YouTube-Kanal wie `https://www.youtube.com/@BerlinBerlinTV` oder ein TikTok-Profil wie `https://www.tiktok.com/@name` ein. Klicke auf **Analysieren**. Bei einem laufenden Stream erscheint die Markierung **LIVE**.
+
+- **Ab jetzt aufnehmen** startet eine Aufnahme in der gewählten Videoqualität. Lass die Dauer leer oder gib zum Beispiel `15:00` für 15 Minuten ein. **Stoppen & speichern** schließt die MP4-Datei ab. **Verwerfen** löscht die Aufnahme nach Bestätigung.
+- **Live-Ausschnitt** speichert einen bereits gesendeten Abschnitt direkt aus der YouTube-Rückschau. Wähle zum Beispiel `00:00` bis `00:30` für die ersten 30 Sekunden, oder nutze **Letzte 30 Sek.** und **Letzte Minute**. Die Zeiten zählen ab Sendebeginn. Eine eigene Aufnahme muss dafür nicht laufen. Wie weit du zurückgehen kannst, hängt vom angezeigten Zeitfenster des Streams ab.
+- **Ausschnitt** in einer laufenden Aufnahme erstellt eine zweite MP4-Datei, während die Aufnahme weiterläuft. Hier zählen die Zeiten ab dem lokalen Aufnahmebeginn. Das funktioniert auch bei TikTok und wenn YouTube keine Rückschau anbietet.
+
+Zeiten kannst du in Sekunden, `MM:SS` oder `HH:MM:SS` eingeben. Lass den Server während der Aufnahme laufen. Du kannst den Tab schließen und die Warteschlange später wieder öffnen. Beim Speichern wird vorübergehend Platz für die Aufnahme und die fertige MP4-Datei benötigt. Ist die Analyse älter als 30 Minuten, analysiere den Link vor einer neuen Aufnahme oder Rückschau erneut.
 
 ## Voraussetzungen
 
@@ -64,7 +75,7 @@ Die fertigen Dateien werden in `downloads/` abgelegt und nach 24 Stunden aus der
 
 - Das Dashboard verarbeitet bewusst immer nur ein einzelnes Video, keine Playlists.
 - Welche Qualitätsstufen, Untertitel und Metadaten verfügbar sind, hängt von der jeweiligen Plattform und dem konkreten Inhalt ab.
-- Maximal zwei Downloads laufen gleichzeitig; weitere warten in der Warteschlange.
+- Zwei Downloads oder Aufnahmen können gleichzeitig laufen. Normale Downloads warten bei Bedarf. Eine neue Live-Aufnahme braucht sofort einen freien Platz. Zusätzlich kann jeweils ein Live-Ausschnitt exportiert werden.
 - Lokale und private Netzwerkadressen werden als Downloadquelle abgelehnt.
 - Falls YouTube eine Anmeldung verlangt, kann ein vorhandenes Browserprofil beispielsweise mit `YTDLP_COOKIES_FROM_BROWSER=firefox npm start` genutzt werden.
 - Lade nur Inhalte herunter, für die du die notwendigen Rechte besitzt, und beachte die Nutzungsbedingungen der jeweiligen Plattform.

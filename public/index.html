@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Lokales Dashboard zum Herunterladen von Videos und Audios mit yt-dlp.">
-    <title>Pull — Video Downloader</title>
-    <link rel="stylesheet" href="/styles.css?v=20260814-4">
-    <script src="/app.js?v=20260814-4" defer></script>
+    <meta name="description" content="Videos und Audios herunterladen oder Livestreams von YouTube und TikTok lokal aufnehmen.">
+    <title>Pull — Downloads und Live-Aufnahmen</title>
+    <link rel="stylesheet" href="/styles.css?v=20261215-1">
+    <script src="/app.js?v=20261215-1" defer></script>
   </head>
   <body>
     <div class="noise" aria-hidden="true"></div>
@@ -27,10 +27,10 @@
       <section class="hero" aria-labelledby="page-title">
         <div class="eyebrow"><span>01</span> LINK EINFÜGEN</div>
         <h1 id="page-title">Was möchtest du<br><em>mitnehmen?</em></h1>
-        <p class="hero-copy">Video-Link einfügen, Format wählen, fertig. Schnell, lokal und ohne unnötigen Schnickschnack.</p>
+        <p class="hero-copy">Videos herunterladen oder Livestreams aufnehmen. Für Live-Aufnahmen genügt auch der Link zum YouTube-Kanal oder TikTok-Profil.</p>
 
         <form class="url-form" id="url-form">
-          <label class="sr-only" for="url-input">Video-URL</label>
+          <label class="sr-only" for="url-input">Link zu Video, Livestream, Kanal oder Profil</label>
           <div class="url-shell">
             <span class="link-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -51,13 +51,13 @@
       </section>
 
       <section class="workspace" id="workspace" aria-labelledby="format-heading" hidden>
-        <div class="section-label"><span>02</span> FORMAT WÄHLEN</div>
+        <div class="section-label"><span>02</span> <b id="format-heading">FORMAT WÄHLEN</b></div>
         <div class="format-layout">
           <article class="media-preview">
             <div class="thumbnail-wrap">
               <img id="preview-image" alt="">
               <span class="duration" id="preview-duration"></span>
-              <span class="preview-badge">VORSCHAU</span>
+              <span class="preview-badge" id="preview-badge">VORSCHAU</span>
             </div>
             <div class="preview-copy">
               <p id="preview-source">QUELLE</p>
@@ -81,6 +81,11 @@
               </button>
             </div>
 
+            <div class="mode-switch" id="live-modes" role="group" aria-label="Livestream" hidden>
+              <button type="button" class="mode-button active" data-live-mode="record">Ab jetzt aufnehmen</button>
+              <button type="button" class="mode-button" data-live-mode="clip">Live-Ausschnitt</button>
+            </div>
+
             <div class="format-fields" id="video-options">
               <label for="quality-select">Videoqualität</label>
               <div class="select-wrap">
@@ -94,7 +99,27 @@
                 </select>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
               </div>
-              <p>Video und Audiospur werden automatisch zu einer MP4-Datei zusammengeführt.</p>
+              <p id="video-hint">Video und Audiospur werden automatisch zu einer MP4-Datei zusammengeführt.</p>
+            </div>
+
+            <div class="format-fields" id="recording-options" hidden>
+              <label for="recording-duration">Aufnahmedauer (optional)</label>
+              <input id="recording-duration" type="text" placeholder="Ohne Zeitlimit" aria-describedby="recording-hint" autocomplete="off">
+              <p id="recording-hint">Gib Sekunden, MM:SS oder HH:MM:SS ein. Ohne Zeitlimit läuft die Aufnahme, bis du sie stoppst oder der Stream endet.</p>
+            </div>
+
+            <div class="format-fields" id="live-clip-options" hidden>
+              <strong>Ab Sendebeginn</strong>
+              <p id="live-clip-hint"></p>
+              <div id="live-clip-presets" role="group" aria-label="Zeitraum auswählen" hidden>
+                <button type="button" data-seconds="30">Letzte 30 Sek.</button>
+                <button type="button" data-seconds="60">Letzte Minute</button>
+              </div>
+              <div class="time-grid" id="live-clip-range">
+                <label>Von<input id="live-clip-start" type="text" placeholder="00:00" aria-describedby="live-clip-hint"></label>
+                <span class="time-arrow" aria-hidden="true">→</span>
+                <label>Bis<input id="live-clip-end" type="text" placeholder="01:30" aria-describedby="live-clip-hint"></label>
+              </div>
             </div>
 
             <div class="format-fields" id="audio-options" hidden>
@@ -194,7 +219,7 @@
       <section class="downloads-section" aria-labelledby="downloads-heading">
         <div class="downloads-head">
           <div>
-            <div class="section-label"><span>03</span> DOWNLOADS</div>
+            <div class="section-label"><span>03</span> DOWNLOADS &amp; AUFNAHMEN</div>
             <h2 id="downloads-heading">Deine Warteschlange</h2>
           </div>
           <div class="summary" id="summary">
@@ -218,6 +243,22 @@
       <p>Nur Inhalte herunterladen, für die du die nötigen Rechte besitzt.</p>
     </footer>
 
+    <dialog id="clip-dialog" aria-labelledby="clip-dialog-title">
+      <form id="clip-form">
+        <h2 id="clip-dialog-title">Ausschnitt aus der Aufnahme</h2>
+        <p id="clip-dialog-hint"></p>
+        <div class="time-grid">
+          <label>Von<input id="local-clip-start" type="text" placeholder="00:00" required></label>
+          <span class="time-arrow" aria-hidden="true">→</span>
+          <label>Bis<input id="local-clip-end" type="text" placeholder="01:30" required></label>
+        </div>
+        <p id="clip-error" role="alert"></p>
+        <div class="item-actions">
+          <button type="button" class="item-button" id="close-clip">Abbrechen</button>
+          <button type="submit" class="item-button" id="create-clip">Ausschnitt erstellen</button>
+        </div>
+      </form>
+    </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </body>
 </html>

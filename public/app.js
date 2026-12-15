@@ -1,6 +1,9 @@
 const state = {
   media: null,
   mode: 'video',
+  liveClip: false,
+  analyzedAt: 0,
+  liveTimer: null,
   jobs: [],
   polling: null,
   toastTimer: null
@@ -15,14 +18,37 @@ const elements = {
   serviceState: document.querySelector('#service-state'),
   serviceLabel: document.querySelector('#service-label'),
   workspace: document.querySelector('#workspace'),
+  formatHeading: document.querySelector('#format-heading'),
+  previewBadge: document.querySelector('#preview-badge'),
   previewImage: document.querySelector('#preview-image'),
   previewDuration: document.querySelector('#preview-duration'),
   previewSource: document.querySelector('#preview-source'),
   previewTitle: document.querySelector('#preview-title'),
   previewUploader: document.querySelector('#preview-uploader'),
   previewType: document.querySelector('#preview-type'),
-  modeButtons: [...document.querySelectorAll('.mode-button')],
+  modeSwitch: document.querySelector('.mode-switch'),
+  modeButtons: [...document.querySelectorAll('[data-mode]')],
+  liveModes: document.querySelector('#live-modes'),
+  liveModeButtons: [...document.querySelectorAll('[data-live-mode]')],
+  liveClipOptions: document.querySelector('#live-clip-options'),
+  liveClipRange: document.querySelector('#live-clip-range'),
+  liveClipHint: document.querySelector('#live-clip-hint'),
+  liveClipPresets: document.querySelector('#live-clip-presets'),
+  liveClipStart: document.querySelector('#live-clip-start'),
+  liveClipEnd: document.querySelector('#live-clip-end'),
+  clipDialog: document.querySelector('#clip-dialog'),
+  clipForm: document.querySelector('#clip-form'),
+  clipDialogHint: document.querySelector('#clip-dialog-hint'),
+  localClipStart: document.querySelector('#local-clip-start'),
+  localClipEnd: document.querySelector('#local-clip-end'),
+  closeClip: document.querySelector('#close-clip'),
+  createClip: document.querySelector('#create-clip'),
+  clipError: document.querySelector('#clip-error'),
   videoOptions: document.querySelector('#video-options'),
+  videoHint: document.querySelector('#video-hint'),
+  toolsPanel: document.querySelector('.tools-panel'),
+  recordingOptions: document.querySelector('#recording-options'),
+  recordingDuration: document.querySelector('#recording-duration'),
   audioOptions: document.querySelector('#audio-options'),
   qualitySelect: document.querySelector('#quality-select'),
   audioSelect: document.querySelector('#audio-select'),
@@ -41,6 +67,8 @@ const elements = {
   sponsorOption: document.querySelector('#sponsor-option'),
   sponsorHelp: document.querySelector('#sponsor-help'),
   downloadButton: document.querySelector('#download-button'),
+  downloadCaption: document.querySelector('.download-copy small'),
+  downloadLabel: document.querySelector('.download-copy strong'),
   downloadList: document.querySelector('#download-list'),
   activeCount: document.querySelector('#active-count'),
   doneCount: document.querySelector('#done-count'),
@@ -83,9 +111,22 @@ function formatEta(seconds) {
   return minutes ? `${minutes}m ${rest}s` : `${rest}s`;
 }
 
+function formatElapsed(seconds) {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  return [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60]
+    .map((part) => String(part).padStart(2, '0')).join(':');
+}
+
+function isActive(job) {
+  return ['queued', 'starting', 'recording', 'stopping', 'downloading', 'processing'].includes(job.status);
+}
+
 function statusLabel(status) {
   return {
     queued: 'Wartet',
+    starting: 'Verbindet',
+    recording: 'Nimmt auf',
+    stopping: 'Stoppt',
     downloading: 'Lädt',
     processing: 'Verarbeitet',
     complete: 'Fertig',
@@ -121,6 +162,70 @@ function parseClientTime(value) {
   return parts.reduce((total, part) => total * 60 + part, 0);
 }
 
+function readLiveRange(startField, endField, available, earliest = 0) {
+  const clipStart = startField.value.trim();
+  const clipEnd = endField.value.trim();
+  const start = parseClientTime(clipStart);
+  const end = parseClientTime(clipEnd);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+    throw new Error('Gib beide Zeiten in Sekunden, MM:SS oder HH:MM:SS ein.');
+  }
+  if (end <= start) throw new Error('Die Endzeit muss nach der Startzeit liegen.');
+  if (start < earliest) throw new Error(`Wähle eine Startzeit ab ${formatElapsed(earliest)}.`);
+  if (Number.isFinite(available) && end > available) {
+    throw new Error(`Wähle eine Endzeit bis ${formatElapsed(available)}.`);
+  }
+  return { clipStart, clipEnd };
+}
+
+function livePosition() {
+  const elapsed = state.media.liveElapsedSeconds;
+  return Number.isFinite(elapsed) ? elapsed + Math.floor((Date.now() - state.analyzedAt) / 1000) : null;
+}
+
+function updateLiveClipHint() {
+  const position = livePosition();
+  const first = state.media.dvrStartSeconds ?? 0;
+  elements.liveClipPresets.hidden = position === null || position <= first;
+  const last = position === null ? '' : ` bis etwa ${formatElapsed(position)}`;
+  elements.liveClipHint.textContent = `Wähle einen bereits gesendeten Abschnitt in MM:SS oder HH:MM:SS. Verfügbar ab ${formatElapsed(first)}${last}.`;
+}
+
+function selectRecentClip(seconds) {
+  const end = livePosition();
+  const start = Math.max(state.media.dvrStartSeconds ?? 0, end - seconds);
+  if (end === null || end <= start) return;
+  elements.liveClipStart.value = formatElapsed(start);
+  elements.liveClipEnd.value = formatElapsed(end);
+}
+
+function setLiveMode(mode) {
+  const clip = mode === 'clip';
+  state.liveClip = clip;
+  elements.liveModeButtons.forEach((button) => {
+    const selected = button.dataset.liveMode === mode;
+    button.classList.toggle('active', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  const unavailable = clip && !state.media.dvr;
+  elements.workspace.classList.toggle('is-recording', !clip);
+  elements.recordingOptions.hidden = clip;
+  elements.liveClipOptions.hidden = !clip;
+  elements.liveClipRange.hidden = unavailable;
+  elements.videoOptions.hidden = unavailable;
+  elements.downloadButton.hidden = unavailable;
+  elements.downloadCaption.textContent = clip ? 'AB SENDEBEGINN' : 'AB JETZT';
+  elements.downloadLabel.textContent = clip ? 'Live-Ausschnitt erstellen' : 'Aufnahme starten';
+  window.clearInterval(state.liveTimer);
+  elements.liveClipPresets.hidden = true;
+  if (unavailable) {
+    elements.liveClipHint.textContent = 'Dieser Stream bietet keinen Rücklauf. Wähle „Ab jetzt aufnehmen“ und dann in der laufenden Aufnahme „Ausschnitt“.';
+  } else if (clip) {
+    updateLiveClipHint();
+    state.liveTimer = window.setInterval(updateLiveClipHint, 1000);
+  }
+}
+
 function validateClipRange() {
   const start = parseClientTime(elements.clipStart.value);
   const end = parseClientTime(elements.clipEnd.value);
@@ -154,11 +259,36 @@ function clearClipTimes() {
 
 function showMedia(media) {
   state.media = media;
+  state.analyzedAt = Date.now();
+  const live = Boolean(media.live);
+  elements.workspace.classList.toggle('is-live', live);
+  elements.formatHeading.textContent = live ? 'LIVE-AUFNAHME' : 'FORMAT WÄHLEN';
+  elements.previewBadge.textContent = live ? 'LIVE' : 'VORSCHAU';
+  elements.modeSwitch.hidden = live;
+  elements.liveModes.hidden = !live;
+  elements.toolsPanel.hidden = live;
+  elements.videoHint.hidden = live;
+  elements.recordingDuration.value = '';
+  elements.recordingDuration.removeAttribute('aria-invalid');
+  elements.liveClipStart.value = '';
+  elements.liveClipEnd.value = '';
+  if (live) {
+    setMode('video');
+    setLiveMode('record');
+  } else {
+    elements.workspace.classList.remove('is-recording');
+    elements.recordingOptions.hidden = true;
+    elements.liveClipOptions.hidden = true;
+    elements.downloadButton.hidden = false;
+    elements.downloadCaption.textContent = 'BEREIT?';
+    elements.downloadLabel.textContent = 'Download starten';
+    setMode(state.mode);
+  }
   if (media.thumbnail) elements.previewImage.src = media.thumbnail;
   else elements.previewImage.removeAttribute('src');
   elements.previewImage.alt = media.thumbnail ? `Vorschaubild zu ${media.title}` : '';
   elements.previewDuration.textContent = media.durationLabel || '—';
-  elements.previewDuration.hidden = !media.durationLabel;
+  elements.previewDuration.hidden = live || !media.durationLabel;
   elements.previewSource.textContent = sourceLabel(media);
   elements.previewTitle.textContent = media.title;
   elements.previewUploader.textContent = media.uploader;
@@ -176,7 +306,10 @@ function showMedia(media) {
 
 async function analyze(event) {
   event.preventDefault();
+  window.clearInterval(state.liveTimer);
   const url = elements.urlInput.value.trim();
+  state.media = null;
+  elements.workspace.hidden = true;
   elements.formError.textContent = '';
   elements.analyzeButton.disabled = true;
   elements.analyzeButton.classList.add('loading');
@@ -197,38 +330,55 @@ async function analyze(event) {
 
 async function startDownload() {
   if (!state.media) return;
-  const clipValidation = validateClipRange();
-  if (!clipValidation.valid) {
-    showToast(clipValidation.message, 'error');
-    return;
+  const { url, title, thumbnail, extractor, authSession, live } = state.media;
+  const payload = { url, title, thumbnail, extractor, authSession, mode: state.mode, quality: elements.qualitySelect.value };
+  if (live && state.liveClip) {
+    if (!state.media.dvr) return;
+    try {
+      const range = readLiveRange(elements.liveClipStart, elements.liveClipEnd, livePosition(), state.media.dvrStartSeconds);
+      Object.assign(payload, { live: true, liveClip: true, ...range });
+    } catch (error) {
+      showToast(error.message, 'error');
+      return;
+    }
+  } else if (live) {
+    const duration = parseClientTime(elements.recordingDuration.value);
+    if (duration !== null && (!Number.isSafeInteger(duration) || duration <= 0)) {
+      elements.recordingDuration.setAttribute('aria-invalid', 'true');
+      elements.recordingDuration.focus();
+      showToast('Gib eine positive Aufnahmedauer in Sekunden, MM:SS oder HH:MM:SS ein.', 'error');
+      return;
+    }
+    payload.live = true;
+    payload.recordingDuration = elements.recordingDuration.value.trim();
+  } else {
+    const clipValidation = validateClipRange();
+    if (!clipValidation.valid) {
+      showToast(clipValidation.message, 'error');
+      return;
+    }
+    Object.assign(payload, {
+      audioFormat: elements.audioSelect.value,
+      clipStart: elements.clipStart.value,
+      clipEnd: elements.clipEnd.value,
+      preciseCut: elements.preciseCut.checked,
+      embedMetadata: elements.embedMetadata.checked,
+      embedThumbnail: elements.embedThumbnail.checked,
+      embedSubtitles: state.mode === 'video' && elements.embedSubtitles.checked,
+      subtitleLanguage: elements.subtitleLanguage.value,
+      removeSponsors: elements.removeSponsors.checked
+    });
   }
   elements.downloadButton.disabled = true;
 
   try {
     const job = await api('/api/downloads', {
       method: 'POST',
-      body: JSON.stringify({
-        url: state.media.url,
-        title: state.media.title,
-        thumbnail: state.media.thumbnail,
-        extractor: state.media.extractor,
-        authSession: state.media.authSession,
-        mode: state.mode,
-        quality: elements.qualitySelect.value,
-        audioFormat: elements.audioSelect.value,
-        clipStart: elements.clipStart.value,
-        clipEnd: elements.clipEnd.value,
-        preciseCut: elements.preciseCut.checked,
-        embedMetadata: elements.embedMetadata.checked,
-        embedThumbnail: elements.embedThumbnail.checked,
-        embedSubtitles: state.mode === 'video' && elements.embedSubtitles.checked,
-        subtitleLanguage: elements.subtitleLanguage.value,
-        removeSponsors: elements.removeSponsors.checked
-      })
+      body: JSON.stringify(payload)
     });
     state.jobs = [job, ...state.jobs.filter((item) => item.id !== job.id)];
     renderJobs();
-    showToast('Download wurde zur Warteschlange hinzugefügt.');
+    showToast(payload.liveClip ? 'Live-Ausschnitt wird erstellt.' : live ? 'Live-Aufnahme angefordert.' : 'Download wurde zur Warteschlange hinzugefügt.');
     document.querySelector('#downloads-heading').scrollIntoView({ behavior: 'smooth', block: 'start' });
     ensurePolling();
   } catch (error) {
@@ -239,6 +389,14 @@ async function startDownload() {
 }
 
 function actionButton(job) {
+  if (job.live && ['starting', 'recording'].includes(job.status)) {
+    const canClip = job.status === 'recording' && job.elapsedSeconds > 0;
+    return `
+      ${canClip ? `<button class="item-button clip-job" type="button" data-id="${job.id}">Ausschnitt</button>` : ''}
+      <button class="item-button stop-job" type="button" data-id="${job.id}">
+        Stoppen &amp; speichern
+      </button>`;
+  }
   if (job.status === 'complete') {
     return `
       <a class="item-button" href="${job.downloadUrl}" download title="Datei speichern" aria-label="${escapeHtml(job.title)} speichern">
@@ -253,6 +411,7 @@ function jobDetail(job) {
   if (job.status === 'queued') return 'In der Warteschlange';
   if (job.status === 'processing') return 'Datei wird vorbereitet';
   if (job.status === 'complete') return formatBytes(job.size);
+  if (job.liveClip) return job.size ? `${formatBytes(job.size)} geladen` : 'Ausschnitt wird geladen';
   if (job.status === 'downloading' && !job.progress) {
     const downloaded = job.size ? `${formatBytes(job.size)} geladen` : 'Download läuft';
     return job.clipLabel ? `${downloaded} · Ausschnitt wird erstellt` : downloaded;
@@ -264,11 +423,26 @@ function jobDetail(job) {
 function escapeHtml(value) {
   const div = document.createElement('div');
   div.textContent = String(value ?? '');
-  return div.innerHTML;
+  return div.innerHTML.replaceAll('"', '&quot;');
+}
+
+function jobProgress(job) {
+  if (job.live) {
+    if (job.status === 'error') return escapeHtml(job.error || 'Aufnahme fehlgeschlagen');
+    if (job.status === 'queued') return 'Wartet auf einen freien Platz';
+    if (job.status === 'starting') return 'Warte auf den Stream…';
+    return `<strong>${formatElapsed(job.elapsedSeconds)}</strong> · ${formatBytes(job.size)}`;
+  }
+  const percent = Math.round(job.progress || 0);
+  const progress = job.status === 'error' ? 100 : percent;
+  const indeterminate = ['downloading', 'processing'].includes(job.status) && percent === 0;
+  return `
+    <div class="progress-label"><span title="${escapeHtml(job.error || '')}">${escapeHtml(jobDetail(job))}</span><strong>${indeterminate ? 'AKTIV' : `${percent}%`}</strong></div>
+    <progress class="progress-track" max="100" ${indeterminate ? '' : `value="${progress}"`} aria-label="${indeterminate ? 'Download läuft' : `${percent} Prozent`}"></progress>`;
 }
 
 function renderJobs() {
-  const active = state.jobs.filter((job) => ['queued', 'downloading', 'processing'].includes(job.status)).length;
+  const active = state.jobs.filter(isActive).length;
   const done = state.jobs.filter((job) => job.status === 'complete').length;
   elements.activeCount.textContent = active;
   elements.doneCount.textContent = done;
@@ -284,11 +458,11 @@ function renderJobs() {
   }
 
   elements.downloadList.innerHTML = state.jobs.map((job) => {
-    const percent = Math.round(job.progress || 0);
-    const progress = job.status === 'error' ? 100 : percent;
-    const indeterminate = ['downloading', 'processing'].includes(job.status) && percent === 0;
+    const discard = job.live && isActive(job);
+    const removeLabel = discard ? 'Aufnahme verwerfen' : isActive(job) ? 'Download abbrechen' : 'Eintrag und Datei löschen';
+    const type = job.live ? 'Aufnahme' : job.liveClip ? 'Live-Ausschnitt' : job.mode === 'audio' ? 'Audio' : 'Video';
     return `
-      <article class="download-item" data-status="${job.status}">
+      <article class="download-item${job.live ? ' live-item' : ''}" data-status="${job.status}">
         ${job.thumbnail
           ? `<img class="item-thumb" src="${escapeHtml(job.thumbnail)}" alt="">`
           : '<div class="item-thumb"></div>'}
@@ -296,24 +470,64 @@ function renderJobs() {
           <h3 class="item-title" title="${escapeHtml(job.title)}">${escapeHtml(job.title)}</h3>
           <div class="item-meta">
             <span class="status-pill ${job.status}">${statusLabel(job.status)}</span>
-            <span>${job.mode === 'audio' ? 'Audio' : 'Video'} · ${escapeHtml(job.formatLabel)}${job.clipLabel ? ` · Clip ${escapeHtml(job.clipLabel)}` : ''}</span>
+            <span>${type} · ${escapeHtml(job.formatLabel)}${job.clipLabel ? ` · Clip ${escapeHtml(job.clipLabel)}` : ''}</span>
           </div>
         </div>
-        <div class="item-progress">
-          <div class="progress-label"><span title="${escapeHtml(job.error || '')}">${escapeHtml(jobDetail(job))}</span><strong>${indeterminate ? 'AKTIV' : `${percent}%`}</strong></div>
-          <progress class="progress-track" max="100" ${indeterminate ? '' : `value="${progress}"`} aria-label="${indeterminate ? 'Download läuft' : `${percent} Prozent`}"></progress>
-        </div>
+        <div class="item-progress">${jobProgress(job)}</div>
         <div class="item-actions">
           ${actionButton(job)}
-          <button class="item-button remove-job" type="button" data-id="${job.id}" title="${job.status === 'complete' ? 'Entfernen' : 'Abbrechen'}" aria-label="Download ${job.status === 'complete' ? 'entfernen' : 'abbrechen'}">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          <button class="item-button remove-job${discard ? ' discard-job' : ''}" type="button" data-id="${job.id}" title="${removeLabel}" aria-label="${removeLabel}">
+            ${discard ? 'Verwerfen' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>'}
           </button>
         </div>
+        ${job.warning ? `<p class="job-warning">${escapeHtml(job.warning)}</p>` : ''}
       </article>`;
   }).join('');
 }
 
+function openClipDialog(id) {
+  const job = state.jobs.find((item) => item.id === id);
+  if (!job) return;
+  elements.clipDialog.dataset.id = id;
+  elements.clipDialogHint.textContent = `Die Aufnahme läuft weiter. Wähle einen Bereich ab Aufnahmebeginn bis ${formatElapsed(job.elapsedSeconds)} in MM:SS oder HH:MM:SS.`;
+  elements.localClipStart.value = formatElapsed(Math.max(0, job.elapsedSeconds - 30));
+  elements.localClipEnd.value = formatElapsed(job.elapsedSeconds);
+  elements.clipError.textContent = '';
+  elements.clipDialog.showModal();
+}
+
+async function submitLocalClip(event) {
+  event.preventDefault();
+  const id = elements.clipDialog.dataset.id;
+  const job = state.jobs.find((item) => item.id === id);
+  elements.createClip.disabled = true;
+  try {
+    const range = readLiveRange(elements.localClipStart, elements.localClipEnd, job?.elapsedSeconds);
+    await api(`/api/downloads/${id}/clip`, { method: 'POST', body: JSON.stringify(range) });
+    elements.clipDialog.close();
+    showToast('Ausschnitt wird erstellt. Die Aufnahme läuft weiter.');
+    await refreshJobs();
+  } catch (error) {
+    elements.clipError.textContent = error.message;
+  } finally {
+    elements.createClip.disabled = false;
+  }
+}
+
+async function stopRecording(button) {
+  button.disabled = true;
+  try {
+    await api(`/api/downloads/${button.dataset.id}/stop`, { method: 'POST' });
+    await refreshJobs();
+  } catch (error) {
+    button.disabled = false;
+    showToast(error.message, 'error');
+  }
+}
+
 async function removeJob(id) {
+  const job = state.jobs.find((item) => item.id === id);
+  if (job?.live && isActive(job) && !window.confirm('Aufnahme wirklich verwerfen? Das bisher aufgenommene Material wird gelöscht.')) return;
   try {
     await api(`/api/downloads/${id}`, { method: 'DELETE' });
     state.jobs = state.jobs.filter((job) => job.id !== id);
@@ -326,10 +540,24 @@ async function removeJob(id) {
 
 async function refreshJobs() {
   try {
-    state.jobs = await api('/api/downloads');
-    renderJobs();
-    const hasActive = state.jobs.some((job) => ['queued', 'downloading', 'processing'].includes(job.status));
-    if (!hasActive && state.polling) {
+    const jobs = await api('/api/downloads');
+    const sameRows = jobs.length === state.jobs.length && jobs.every((job, index) => {
+      const previous = state.jobs[index];
+      return job.id === previous.id && job.status === previous.status && job.warning === previous.warning
+        && (job.elapsedSeconds > 0) === (previous.elapsedSeconds > 0);
+    });
+    state.jobs = jobs;
+    if (sameRows) {
+      // Keep focused buttons in place while the recording timer ticks.
+      elements.downloadList.querySelectorAll('.item-progress').forEach((element, index) => {
+        element.innerHTML = jobProgress(jobs[index]);
+      });
+    } else {
+      renderJobs();
+    }
+    if (jobs.some(isActive)) {
+      ensurePolling();
+    } else if (state.polling) {
       window.clearInterval(state.polling);
       state.polling = null;
     }
@@ -365,21 +593,30 @@ elements.pasteButton.addEventListener('click', async () => {
   }
 });
 elements.modeButtons.forEach((button) => button.addEventListener('click', () => setMode(button.dataset.mode)));
+elements.liveModeButtons.forEach((button) => button.addEventListener('click', () => setLiveMode(button.dataset.liveMode)));
+elements.liveClipPresets.addEventListener('click', (event) => {
+  const preset = event.target.closest('[data-seconds]');
+  if (preset) selectRecentClip(Number(preset.dataset.seconds));
+});
+elements.closeClip.addEventListener('click', () => elements.clipDialog.close());
+elements.clipForm.addEventListener('submit', submitLocalClip);
 elements.clearTimes.addEventListener('click', clearClipTimes);
 elements.clipStart.addEventListener('input', updateClipControls);
 elements.clipEnd.addEventListener('input', updateClipControls);
+elements.recordingDuration.addEventListener('input', () => elements.recordingDuration.removeAttribute('aria-invalid'));
 elements.embedSubtitles.addEventListener('change', () => {
   elements.subtitleLanguageWrap.hidden = state.mode !== 'video' || !elements.embedSubtitles.checked;
 });
 elements.downloadButton.addEventListener('click', startDownload);
 elements.downloadList.addEventListener('click', (event) => {
+  const clipButton = event.target.closest('.clip-job');
+  if (clipButton) return openClipDialog(clipButton.dataset.id);
+  const stopButton = event.target.closest('.stop-job');
+  if (stopButton) return stopRecording(stopButton);
   const removeButton = event.target.closest('.remove-job');
   if (removeButton) removeJob(removeButton.dataset.id);
 });
 
 setMode('video');
-Promise.all([checkHealth(), refreshJobs()]).then(() => {
-  if (state.jobs.some((job) => ['queued', 'downloading', 'processing'].includes(job.status))) {
-    ensurePolling();
-  }
-});
+checkHealth();
+refreshJobs();
