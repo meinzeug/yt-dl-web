@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureLive } from './live-capture.js';
+import { liveAudioArgs } from './live-audio.js';
 import { loadCompletedJobs, saveCompletedJob } from './library.js';
 import { downloadDvrClip, getDvrFormats, liveInputUrl, readPlaylist } from './live-dvr.js';
 
@@ -549,11 +550,12 @@ async function runLiveJob(job, directory) {
   const args = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-y'];
   if (job.live) {
     await captureLive(job, YTDLP_BIN, getYtDlpBaseArgs(job.sourceUrl), raw);
-    args.push('-i', raw, '-c', 'copy');
+    args.push('-i', raw, '-c:v', 'copy', ...liveAudioArgs());
   } else {
     const offset = job.dvr ? await downloadDvrClip(job, raw) : job.clip.start;
     args.push('-ss', String(offset), '-i', raw, '-t', String(job.clip.end - job.clip.start),
-      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-c:a', 'aac', '-b:a', '192k');
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19',
+      ...liveAudioArgs(job.clipInput !== 'recording.mp4'));
   }
   if (job.status === 'cancelled') return;
   // Never recover a partially written MP4 as a completed recording.
