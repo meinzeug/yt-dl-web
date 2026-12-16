@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 
 // Only replace the platform requests. Use real transport streams and the
 // application's FFmpeg process to verify that a stopped clip is downloadable.
@@ -13,23 +15,28 @@ const fakeDownloader = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('test'); process.exit(0); }
 const url = new URL(args.at(-1));
 const tiktok = url.hostname === 'www.tiktok.com';
 if (args.includes('--dump-single-json')) {
-  const live = url.pathname.endsWith('/live');
+  const id = url.searchParams.get('v');
+  const watch = id === 'abcdefghijk';
+  const live = watch || id === 'JqSsssTRnuM' || url.pathname.endsWith('/live');
   console.log(JSON.stringify({
-    id: tiktok ? '1234567890123456789' : 'abcdefghijk',
+    id: tiktok ? '1234567890123456789' : id || 'abcdefghijk',
     title: 'Testvideo',
+    uploader: id === 'JqSsssTRnuM' ? 'DMAX' : 'Testkanal',
     extractor_key: tiktok ? 'TikTokLive' : 'Youtube',
-    webpage_url: tiktok ? url.href : 'https://www.youtube.com/watch?v=abcdefghijk',
+    webpage_url: url.href,
     formats: url.pathname === '/@replay/live' ? [{
       protocol: 'm3u8_native', height: 720, vcodec: 'avc1', acodec: 'mp4a',
       url: 'https://test.googlevideo.com/list.m3u8?signature=fake-dvr-key'
     }] : [],
-    ...(tiktok ? { is_live: live } : { live_status: live ? 'is_live' : 'not_live' })
+    ...(tiktok || watch ? { is_live: live } : { live_status: live ? 'is_live' : 'not_live' })
   }));
 } else {
   const output = args[args.indexOf('-o') + 1];
+  if (path.dirname(path.dirname(output)) !== process.env.PULL_DOWNLOAD_ROOT) process.exit(2);
   const stream = path.join(path.dirname(output), 'recording.ts');
   fs.copyFileSync(__dirname + '/recording.ts', stream);
   fs.copyFileSync(__dirname + '/recording.m3u8', output);
@@ -55,22 +62,21 @@ before(async () => {
     '-hls_flags', 'single_file+omit_endlist', path.join(directory, 'recording.m3u8')
   ]);
   process.env.YTDLP_BIN = executable;
+  process.env.PULL_DOWNLOAD_ROOT = path.join(directory, 'downloads');
   delete process.env.YTDLP_COOKIES;
   delete process.env.YTDLP_COOKIES_FROM_BROWSER;
   delete process.env.YTDLP_COOKIES_AUTO;
   const { app } = await import('../server.js');
+  // The server must have initialized the isolated root before submitting jobs.
+  await access(process.env.PULL_DOWNLOAD_ROOT);
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   base = `http://127.0.0.1:${server.address().port}`;
+  assert.deepEqual(await request('/api/downloads'), []);
 });
 
 after(async () => {
-  if (server?.listening) {
-    for (const job of await request('/api/downloads')) {
-      await request(`/api/downloads/${job.id}`, 'DELETE', 204);
-    }
-    server.close();
-  }
+  if (server?.listening) await new Promise((resolve) => server.close(resolve));
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
@@ -107,6 +113,9 @@ test('YouTube-Kanal aufnehmen, währenddessen einen Clip schneiden und die Aufna
   assert.equal(job.elapsedSeconds, 2);
   assert.equal(job.recordingDuration, null);
   assert.equal(job.downloadUrl, null);
+  const watch = await request('/api/info', 'POST', 200, { url: 'https://www.youtube.com/watch?v=abcdefghijk' });
+  const sameStream = await request('/api/downloads', 'POST', 202, watch);
+  assert.equal(sameStream.id, id, 'Kanal- und Watch-Link dürfen keine parallelen Aufnahmen erzeugen.');
   const studio = `${base}/api/downloads/${id}/studio/recording`;
   const playlist = await fetch(studio + '.m3u8');
   assert.equal(playlist.status, 200);
@@ -210,6 +219,35 @@ test('TikTok-Profil mit Zeitlimit aufnehmen und eine weitere Aufnahme verwerfen'
   await waitForJob(id, 'recording');
   await request(`/api/downloads/${id}`, 'DELETE', 204);
   await request(`/api/downloads/${id}`, 'GET', 404);
+  await assert.rejects(access(path.join(process.env.PULL_DOWNLOAD_ROOT, id)), { code: 'ENOENT' });
+});
+
+test('YouTube erkennt Watch-Links mit is_live und DMAX allein an live_status', async () => {
+  const health = await request('/api/health');
+  assert.equal(health.capabilities.liveRecording, true);
+  assert.equal(health.capabilities.persistentLibrary, true);
+  for (const id of ['abcdefghijk', 'JqSsssTRnuM']) {
+    const url = `https://www.youtube.com/watch?v=${id}`;
+    const media = await request('/api/info', 'POST', 200, { url });
+    assert.equal(media.live, true);
+    if (id === 'JqSsssTRnuM') assert.equal(media.uploader, 'DMAX');
+    const job = await request('/api/downloads', 'POST', 202, { ...media, recordingDuration: '2' });
+    assert.equal(job.live, true);
+    await verifyMp4(await waitForJob(job.id, 'complete'), 2);
+  }
+});
+
+test('Watch-Link erfordert ausdrückliche Aufnahme und eine aktuelle Live-Analyse', async (t) => {
+  const url = 'https://www.youtube.com/watch?v=abcdefghijk';
+  const media = await request('/api/info', 'POST', 200, { url });
+  const jobs = await request('/api/downloads');
+  await request('/api/downloads', 'POST', 400, { url, authSession: media.authSession });
+  await request('/api/downloads', 'POST', 400, { ...media, live: false });
+  await request('/api/downloads', 'POST', 400, { url, live: true });
+  const expired = Date.now() + 31 * 60 * 1000;
+  t.mock.method(Date, 'now', () => expired);
+  await request('/api/downloads', 'POST', 400, media);
+  assert.deepEqual(await request('/api/downloads'), jobs);
 });
 
 test('Live-Aufnahmen erfordern eine passende Analyse, gültige Dauer und keinen Clip', async () => {
@@ -226,4 +264,65 @@ test('Live-Aufnahmen erfordern eine passende Analyse, gültige Dauer und keinen 
   ]) {
     await request('/api/downloads', 'POST', 400, body);
   }
+});
+
+async function withServerProcess(root, run) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url))], {
+    env: {
+      ...process.env, PORT: '0', PULL_DOWNLOAD_ROOT: root,
+      YTDLP_COOKIES: path.join(directory, 'private-cookies.txt')
+    },
+    stdio: ['ignore', 'pipe', 'inherit']
+  });
+  const originalBase = base;
+  try {
+    const output = createInterface({ input: child.stdout });
+    const [line] = await once(output, 'line', { signal: AbortSignal.timeout(15_000) });
+    const port = Number(line.match(/localhost:(\d+)/)?.[1]);
+    assert.ok(port > 0, line);
+    base = `http://127.0.0.1:${port}`;
+    return await run();
+  } finally {
+    base = originalBase;
+    if (child.exitCode === null && !child.signalCode) {
+      child.kill('SIGTERM');
+      const [code] = await once(child, 'exit', { signal: AbortSignal.timeout(20_000) })
+        .finally(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+      assert.equal(code, 0);
+    }
+  }
+}
+
+test('Server-Neustart erhält die laufende Aufnahme als MP4, ohne die Sitzung zu speichern', async () => {
+  const root = path.join(directory, 'restart');
+  const url = 'https://www.youtube.com/watch?v=JqSsssTRnuM&token=transient-test-key';
+  const { id, authSession } = await withServerProcess(root, async () => {
+    await access(root);
+    assert.deepEqual(await request('/api/downloads'), []);
+    const media = await request('/api/info', 'POST', 200, { url });
+    const { id } = await request('/api/downloads', 'POST', 202, {
+      ...media, thumbnail: 'https://example.com/image.jpg?signature=transient-test-key'
+    });
+    await waitForJob(id, 'recording', job => job.elapsedSeconds > 0 && job.size > 0);
+    // Let the application's SIGTERM handler finish and save the active recording.
+    return { id, authSession: media.authSession };
+  });
+
+  const secrets = new RegExp(`${authSession}|private-cookies|transient-test-key|authenticationArgs|authSession`);
+  const metadata = (await readdir(root, { recursive: true })).filter((file) => file.endsWith('.json'));
+  assert.ok(metadata.length);
+  for (const file of metadata) assert.doesNotMatch(await readFile(path.join(root, file), 'utf8'), secrets);
+
+  await withServerProcess(root, async () => {
+    const jobs = await request('/api/downloads');
+    assert.doesNotMatch(JSON.stringify(jobs), secrets);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].id, id);
+    assert.equal(jobs[0].url, 'https://www.youtube.com/watch?v=JqSsssTRnuM');
+    assert.equal(jobs[0].uploader, 'DMAX');
+    assert.equal(jobs[0].live, true);
+    assert.equal(jobs[0].status, 'complete');
+    await verifyMp4(jobs[0], 2);
+    await request('/api/downloads', 'POST', 400, { url, live: true, authSession });
+  });
 });

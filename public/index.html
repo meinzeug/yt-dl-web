@@ -5,90 +5,100 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Videos und Audios herunterladen oder Livestreams von YouTube und TikTok lokal aufnehmen.">
     <title>Pull — Downloads und Live-Aufnahmen</title>
-    <link rel="stylesheet" href="/styles.css?v=20261215-2">
+    <link rel="icon" href="/mark.svg">
+    <meta name="theme-color" content="#0e0e14">
+    <link rel="preload" href="/fonts/inter-latin-variable.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/styles.css">
     <link rel="stylesheet" href="/studio.css">
     <script src="/vendor/hls.js" defer></script>
-    <script src="/studio.js" defer></script>
-    <script src="/app.js?v=20261215-2" defer></script>
+    <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <div class="noise" aria-hidden="true"></div>
+    <svg class="sprite" aria-hidden="true"><symbol id="pull-mark" viewBox="0 0 32 32"><path fill="#ff936e" stroke="none" d="M2 3h8v8l6 6 6-6V3h8v11L16 28 2 14ZM13 3h6v7l-3 3-3-3Z"/></symbol></svg>
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Pull Startseite">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 28 28"><path d="M14 3v16m0 0 6-6m-6 6-6-6M5 24h18"/></svg>
-        </span>
-        <span>PULL</span>
-      </a>
-      <div class="service-state" id="service-state">
-        <span class="state-dot"></span>
-        <span id="service-label">System wird geprüft</span>
+      <div class="container header-content">
+        <a class="brand" href="/" aria-label="Pull Startseite">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><use href="#pull-mark"/></svg>PULL
+        </a>
+        <nav aria-label="Hauptmenü">
+          <button type="button" id="home" aria-current="page"><svg aria-hidden="true"><use href="/icons.svg#grid"/></svg>Übersicht</button>
+          <button type="button" id="library"><svg aria-hidden="true"><use href="/icons.svg#library"/></svg>Mediathek</button>
+        </nav>
+        <div class="header-actions">
+          <button type="button" id="service-state" title="Systemstatus aktualisieren">
+            <span class="state-dot"></span><span id="service-label">Prüfe System …</span>
+          </button>
+          <button type="button" class="icon" data-dialog="help" aria-label="Hilfe" title="Hilfe"><svg aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
+          <button type="button" class="icon" data-dialog="settings" aria-label="Einstellungen" title="Einstellungen"><svg aria-hidden="true"><use href="/icons.svg#gear"/></svg></button>
+        </div>
       </div>
     </header>
 
-    <main>
-      <section class="hero" aria-labelledby="page-title">
-        <div class="eyebrow"><span>01</span> LINK EINFÜGEN</div>
-        <h1 id="page-title">Was möchtest du<br><em>mitnehmen?</em></h1>
-        <p class="hero-copy">Videos herunterladen oder Livestreams aufnehmen. Für Live-Aufnahmen genügt auch der Link zum YouTube-Kanal oder TikTok-Profil.</p>
-
-        <form class="url-form" id="url-form">
-          <label class="sr-only" for="url-input">Link zu Video, Livestream, Kanal oder Profil</label>
-          <div class="url-shell">
-            <span class="link-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-            </span>
-            <input id="url-input" name="url" type="url" inputmode="url" autocomplete="url" placeholder="https://youtube.com/watch?v=…" required>
-            <button class="paste-button" id="paste-button" type="button">Einfügen</button>
-            <button class="analyze-button" id="analyze-button" type="submit">
-              <span>Analysieren</span>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-            </button>
+    <main class="container">
+      <p class="server-warning" id="server-warning" role="alert" hidden></p>
+      <section class="hero" id="composer" aria-labelledby="page-title">
+        <div class="hero-content">
+          <h1 id="page-title">Neuer Download</h1>
+          <div class="intents" role="group" aria-label="Aufgabe">
+            <button type="button" data-intent="download" aria-pressed="true"><svg aria-hidden="true"><use href="/icons.svg#video"/></svg>Video &amp; Audio</button>
+            <button type="button" data-intent="live" aria-pressed="false"><svg aria-hidden="true"><use href="/icons.svg#live"/></svg>Livestream</button>
+            <button type="button" data-intent="clip" aria-pressed="false"><svg aria-hidden="true"><use href="/icons.svg#clip"/></svg>Live-Clip</button>
           </div>
-          <p class="form-error" id="form-error" role="alert"></p>
-        </form>
-
-        <div class="source-list" aria-label="Unterstützte Plattformen">
-          <span>YouTube</span><i></i><span>Vimeo</span><i></i><span>TikTok</span><i></i><span>SoundCloud</span><i></i><span>+ 1000 weitere</span>
+          <form id="url-form">
+            <div class="url-shell">
+              <div class="url-input-wrap">
+                <label class="sr-only" for="url-input">Link oder Kanalname</label>
+                <span id="url-icon"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg></span>
+                <div class="network-picker" id="network-picker" hidden>
+                  <svg aria-hidden="true"><use href="/icons.svg#youtube"/></svg><svg aria-hidden="true"><use href="/icons.svg#chevron"/></svg>
+                  <select id="network" aria-label="Plattform für den Kanalnamen"><option value="youtube">YouTube</option><option value="tiktok">TikTok</option></select>
+                </div>
+                <input id="url-input" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Video- oder Audiolink einfügen" required maxlength="2048">
+                <button id="paste-button" type="button" title="Aus Zwischenablage einfügen" aria-label="Einfügen"><svg aria-hidden="true"><use href="/icons.svg#paste"/></svg><span>Einfügen</span></button>
+                <button id="clear-url" type="button" class="icon" aria-label="Eingabe leeren" hidden><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+              </div>
+              <button class="primary" id="analyze-button" type="submit"><span>Analysieren</span><svg aria-hidden="true"><use href="/icons.svg#arrow"/></svg></button>
+            </div>
+            <p class="hero-help" id="live-help" hidden>Prüfe zuerst den Stream. Danach wählst du Qualität und Aufnahmedauer.</p>
+            <p class="form-error" id="form-error" role="alert"></p>
+          </form>
+          <div class="source-list" id="sources" aria-label="Unterstützte Plattformen">
+            <span><svg aria-hidden="true"><use href="/icons.svg#youtube"/></svg>YouTube</span><span><svg aria-hidden="true"><use href="/icons.svg#tiktok"/></svg>TikTok</span>
+            <span><svg aria-hidden="true"><use href="/icons.svg#instagram"/></svg>Instagram</span><span><svg aria-hidden="true"><use href="/icons.svg#twitch"/></svg>Twitch</span>
+            <button data-dialog="help" type="button">+ weitere</button>
+          </div>
+          <p class="hero-help" id="clip-help" hidden>Wähle einen Ausschnitt aus der YouTube-Rückschau, während der Stream läuft.</p>
         </div>
       </section>
 
-      <section class="workspace" id="workspace" aria-labelledby="format-heading" hidden>
-        <div class="section-label"><span>02</span> <b id="format-heading">FORMAT WÄHLEN</b></div>
+      <section class="workspace card" id="workspace" aria-labelledby="format-heading" hidden>
+        <div class="row-title">
+          <h1 id="format-heading">Download einrichten</h1>
+          <button class="quiet" type="button" id="edit-url"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg>Link ändern</button>
+        </div>
         <div class="format-layout">
           <article class="media-preview">
             <div class="thumbnail-wrap">
-              <img id="preview-image" alt="">
+              <svg aria-hidden="true"><use href="/icons.svg#video"/></svg><img id="preview-image" alt="">
               <span class="duration" id="preview-duration"></span>
-              <span class="preview-badge" id="preview-badge">VORSCHAU</span>
+              <span class="preview-badge" id="preview-badge">Live</span>
             </div>
             <div class="preview-copy">
-              <p id="preview-source">QUELLE</p>
+              <div class="preview-meta"><span id="preview-source"></span><span id="preview-type"></span></div>
               <h2 id="preview-title">Video</h2>
-              <div class="preview-meta">
-                <span id="preview-uploader">Unbekannt</span>
-                <span id="preview-type">VIDEO</span>
-              </div>
+              <p id="preview-uploader"></p>
+              <button id="save-channel" type="button" class="text-button" hidden><svg aria-hidden="true"><use href="/icons.svg#star"/></svg><span>Kanal merken</span></button>
             </div>
           </article>
-
           <div class="format-panel">
             <div class="mode-switch" role="group" aria-label="Medientyp">
-              <button type="button" class="mode-button active" data-mode="video">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 10 4.55-2.28A1 1 0 0 1 21 8.62v6.76a1 1 0 0 1-1.45.9L15 14M4 6h9a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/></svg>
-                Video
-              </button>
-              <button type="button" class="mode-button" data-mode="audio">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13M9 9l11-2M6 21c1.66 0 3-1.12 3-2.5S7.66 16 6 16s-3 1.12-3 2.5S4.34 21 6 21Zm11-2c1.66 0 3-1.12 3-2.5S18.66 14 17 14s-3 1.12-3 2.5 1.34 2.5 3 2.5Z"/></svg>
-                Nur Audio
-              </button>
+              <button type="button" data-mode="video"><svg aria-hidden="true"><use href="/icons.svg#video"/></svg>Video</button>
+              <button type="button" data-mode="audio"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13M9 9l11-2"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="17" cy="16" rx="3" ry="2.5"/></svg>Nur Audio</button>
             </div>
-
             <div class="mode-switch" id="live-modes" role="group" aria-label="Livestream" hidden>
-              <button type="button" class="mode-button active" data-live-mode="record">Ab jetzt aufnehmen</button>
-              <button type="button" class="mode-button" data-live-mode="clip">Live-Ausschnitt</button>
+              <button type="button" data-live-mode="record"><svg aria-hidden="true"><use href="/icons.svg#live"/></svg>Ab jetzt aufnehmen</button>
+              <button type="button" data-live-mode="clip"><svg aria-hidden="true"><use href="/icons.svg#clip"/></svg>Live-Clip</button>
             </div>
-
             <div class="format-fields" id="video-options">
               <label for="quality-select">Videoqualität</label>
               <div class="select-wrap">
@@ -105,26 +115,38 @@
               <p id="video-hint">Video und Audiospur werden automatisch zu einer MP4-Datei zusammengeführt.</p>
             </div>
 
+
             <div class="format-fields" id="recording-options" hidden>
-              <label for="recording-duration">Aufnahmedauer (optional)</label>
-              <input id="recording-duration" type="text" placeholder="Ohne Zeitlimit" aria-describedby="recording-hint" autocomplete="off">
-              <p id="recording-hint">Gib Sekunden, MM:SS oder HH:MM:SS ein. Ohne Zeitlimit läuft die Aufnahme, bis du sie stoppst oder der Stream endet.</p>
+              <label for="recording-duration">Aufnahmedauer</label>
+              <div class="presets" id="recording-presets" role="group" aria-label="Zeitlimit">
+                <button type="button" data-limit="">Ohne Limit</button><button type="button" data-limit="15:00">15 Min.</button>
+                <button type="button" data-limit="30:00">30 Min.</button><button type="button" data-limit="01:00:00">1 Std.</button>
+                <button type="button" data-limit="custom">Eigene</button>
+              </div>
+              <input id="recording-duration" type="text" placeholder="HH:MM:SS" aria-describedby="recording-hint" autocomplete="off" hidden>
+              <p id="recording-hint"></p>
             </div>
-
             <div class="format-fields" id="live-clip-options" hidden>
-              <strong>Ab Sendebeginn</strong>
+              <div class="clip-title"><strong>Zeitraum ab Sendebeginn</strong><output id="clip-length"></output></div>
               <p id="live-clip-hint"></p>
-              <div id="live-clip-presets" role="group" aria-label="Zeitraum auswählen" hidden>
-                <button type="button" data-seconds="30">Letzte 30 Sek.</button>
-                <button type="button" data-seconds="60">Letzte Minute</button>
+              <div id="live-clip-range">
+                <div class="range" id="dvr-range">
+                  <div id="range-fill"></div>
+                  <input id="range-in" type="range" aria-label="Anfang des Live-Clips" min="0" max="1" value="0">
+                  <input id="range-out" type="range" aria-label="Ende des Live-Clips" min="0" max="1" value="1">
+                </div>
+                <div class="time-grid">
+                  <label>Von<input id="live-clip-start" type="text" placeholder="00:00" aria-describedby="live-clip-hint"></label>
+                  <span class="time-arrow" aria-hidden="true">→</span>
+                  <label>Bis<input id="live-clip-end" type="text" placeholder="01:30" aria-describedby="live-clip-hint"></label>
+                </div>
               </div>
-              <div class="time-grid" id="live-clip-range">
-                <label>Von<input id="live-clip-start" type="text" placeholder="00:00" aria-describedby="live-clip-hint"></label>
-                <span class="time-arrow" aria-hidden="true">→</span>
-                <label>Bis<input id="live-clip-end" type="text" placeholder="01:30" aria-describedby="live-clip-hint"></label>
+              <div class="presets" id="live-clip-presets" role="group" aria-label="Zeitraum auswählen" hidden>
+                <button type="button" data-seconds="30">Letzte 30 Sek.</button><button type="button" data-seconds="60">Letzte Minute</button>
+                <button type="button" data-seconds="300">Letzte 5 Min.</button><button type="button" data-seconds="all">Alles</button>
               </div>
+              <button type="button" id="fallback-record" class="quiet" hidden>Zur Aufnahme <svg aria-hidden="true"><use href="/icons.svg#arrow"/></svg></button>
             </div>
-
             <div class="format-fields" id="audio-options" hidden>
               <label for="audio-select">Audioformat</label>
               <div class="select-wrap">
@@ -139,13 +161,13 @@
               <p>Die beste verfügbare Audiospur wird extrahiert und konvertiert.</p>
             </div>
 
-            <details class="tools-panel" open>
+            <details class="tools-panel">
               <summary>
                 <span class="tools-title">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.7 6.3 3-3a4.2 4.2 0 0 1-5.9 5.9l-7.6 7.6a2 2 0 1 0 2.8 2.8l7.6-7.6a4.2 4.2 0 0 1 5.9 5.9l-3 3"/></svg>
-                  Clip &amp; Werkzeuge
+                  <svg aria-hidden="true"><use href="/icons.svg#clip"/></svg>
+                  Ausschnitt &amp; Optionen
                 </span>
-                <span class="optional-badge">OPTIONAL</span>
+                <svg aria-hidden="true"><use href="/icons.svg#chevron"/></svg>
               </summary>
 
               <div class="tools-content">
@@ -160,15 +182,15 @@
                   <div class="time-grid">
                     <label>
                       <span>Von</span>
-                      <input id="clip-start" type="text" inputmode="numeric" placeholder="00:00" aria-label="Startzeit">
+                      <input id="clip-start" type="text" placeholder="00:00" aria-label="Startzeit">
                     </label>
                     <span class="time-arrow" aria-hidden="true">→</span>
                     <label>
                       <span>Bis</span>
-                      <input id="clip-end" type="text" inputmode="numeric" placeholder="01:30" aria-label="Endzeit">
+                      <input id="clip-end" type="text" placeholder="01:30" aria-label="Endzeit">
                     </label>
                   </div>
-                  <p class="tool-hint">Format: <strong>MM:SS</strong> oder <strong>HH:MM:SS</strong></p>
+                  <p class="tool-hint">Verwende <strong>MM:SS</strong> oder <strong>HH:MM:SS</strong></p>
                 </div>
 
                 <div class="tool-options">
@@ -210,47 +232,94 @@
               </div>
             </details>
 
-            <button class="download-button" id="download-button" type="button">
-              <span class="download-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/></svg></span>
-              <span class="download-copy"><small>BEREIT?</small><strong>Download starten</strong></span>
-              <span class="download-arrow">↗</span>
+
+            <button class="download-button primary" id="download-button" type="button">
+              <svg aria-hidden="true"><use href="/icons.svg#download"/></svg><strong>Download starten</strong>
             </button>
+            <p class="form-error" id="download-error" role="alert"></p>
           </div>
         </div>
       </section>
 
-      <section class="downloads-section" aria-labelledby="downloads-heading">
-        <div class="downloads-head">
-          <div>
-            <div class="section-label"><span>03</span> DOWNLOADS &amp; AUFNAHMEN</div>
-            <h2 id="downloads-heading">Deine Warteschlange</h2>
+      <div class="dashboard">
+        <section class="downloads-section card" aria-labelledby="downloads-heading">
+          <div class="downloads-head">
+            <h2 id="downloads-heading" tabindex="-1">Downloads</h2>
+            <div class="filters" role="group" aria-label="Status filtern">
+              <button data-status="all" aria-pressed="true">Alle</button>
+              <button data-status="active" aria-pressed="false">Aktiv <span id="active-count">0</span></button>
+              <button data-status="complete" aria-pressed="false">Fertig <span id="done-count">0</span></button>
+            </div>
+            <button type="button" class="primary" id="new-download" hidden><svg aria-hidden="true"><use href="/icons.svg#plus"/></svg>Neuer Download</button>
           </div>
-          <div class="summary" id="summary">
-            <span><strong id="active-count">0</strong> AKTIV</span>
-            <span><strong id="done-count">0</strong> FERTIG</span>
+          <div class="library-tools" hidden>
+            <label><svg aria-hidden="true"><use href="/icons.svg#search"/></svg><input type="search" id="search" placeholder="Titel oder Kanal suchen" aria-label="Mediathek durchsuchen"></label>
+            <select id="kind" aria-label="Dateityp"><option value="all">Alle Medien</option><option value="live">Aufnahmen</option><option value="clip">Clips</option><option value="video">Videos</option><option value="audio">Audio</option></select>
           </div>
-        </div>
+          <div class="download-list" id="download-list"></div>
+        </section>
 
-        <div class="download-list" id="download-list">
-          <div class="empty-state" id="empty-state">
-            <span class="empty-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/></svg></span>
-            <p>Noch nichts unterwegs.</p>
-            <span>Füge oben deinen ersten Link ein.</span>
+        <aside class="card shortcuts" aria-labelledby="shortcuts-heading">
+          <div class="row-title">
+            <h2 id="shortcuts-heading"><svg aria-hidden="true"><use href="/icons.svg#live"/></svg>Live-Schnellstart</h2>
+            <button type="button" class="icon" aria-label="Kanal merken" title="Kanal merken" data-dialog="favorite"><svg aria-hidden="true"><use href="/icons.svg#plus"/></svg></button>
           </div>
-        </div>
-      </section>
+          <div id="channels"></div>
+          <button type="button" class="shortcut" data-platform="youtube">
+            <span class="platform"><svg aria-hidden="true"><use href="/icons.svg#youtube"/></svg></span><span><b>YouTube Live</b><small>Kanal oder Stream</small></span><svg aria-hidden="true"><use href="/icons.svg#arrow"/></svg>
+          </button>
+          <button type="button" class="shortcut" data-platform="tiktok">
+            <span class="platform"><svg aria-hidden="true"><use href="/icons.svg#tiktok"/></svg></span><span><b>TikTok LIVE</b><small>Profil oder Stream</small></span><svg aria-hidden="true"><use href="/icons.svg#arrow"/></svg>
+          </button>
+          <button type="button" class="save-hint" data-dialog="favorite"><svg aria-hidden="true"><use href="/icons.svg#star"/></svg>Favoriten hinzufügen</button>
+        </aside>
+      </div>
     </main>
-
-    <footer>
-      <p>PULL <span>×</span> YT-DLP</p>
-      <p>Nur Inhalte herunterladen, für die du die nötigen Rechte besitzt.</p>
+    <footer class="container">
+      <span>PULL <i></i> yt-dlp <span id="version"></span></span>
+      <span>Speichere nur Inhalte, für die du die nötigen Rechte hast.</span>
     </footer>
+
+    <dialog id="settings" class="modal" aria-labelledby="settings-heading">
+      <form method="dialog" id="settings-form">
+        <div class="row-title"><h2 id="settings-heading">Einstellungen</h2><button class="icon" type="button" data-close aria-label="Schließen"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button></div>
+        <p>Voreinstellungen für neue Downloads und Aufnahmen in diesem Browser.</p>
+        <label>Videoqualität<select id="default-quality"></select></label>
+        <label>Audioformat<select id="default-audio"></select></label>
+        <label>Aufnahmedauer<select id="default-time">
+          <option value="">Ohne Limit</option><option value="15:00">15 Min.</option>
+          <option value="30:00">30 Min.</option><option value="01:00:00">1 Stunde</option>
+        </select></label>
+        <button type="submit" class="primary">Speichern</button>
+      </form>
+    </dialog>
+    <dialog id="favorite" class="modal" aria-labelledby="favorite-heading">
+      <form method="dialog" id="favorite-form">
+        <div class="row-title"><h2 id="favorite-heading">Kanal merken</h2><button class="icon" type="button" data-close aria-label="Schließen"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button></div>
+        <p>Gespeicherte Kanäle kannst du direkt im Live-Schnellstart prüfen. Die Liste bleibt in diesem Browser.</p>
+        <label>Plattform<select id="favorite-platform"><option value="youtube">YouTube</option><option value="tiktok">TikTok</option></select></label>
+        <label>Kanal oder Profil<input id="favorite-url" type="text" placeholder="@Kanalname oder Link" required maxlength="256" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+        <p class="form-error" id="favorite-error" role="alert"></p>
+        <button type="submit" class="primary"><svg aria-hidden="true"><use href="/icons.svg#star"/></svg>Kanal merken</button>
+      </form>
+    </dialog>
+    <dialog id="help" class="modal" aria-labelledby="help-heading">
+      <div class="row-title"><h2 id="help-heading">Hilfe zu Pull</h2><button class="icon" type="button" data-close aria-label="Schließen"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button></div>
+      <h3>Video &amp; Audio</h3>
+      <p>Füge einen Link ein und wähle nach der Analyse das Format. Pull unterstützt unter anderem YouTube, TikTok, Instagram, Twitch, Vimeo und SoundCloud.</p>
+      <h3>Livestream aufnehmen</h3>
+      <p>Füge einen Stream-Link ein oder wähle für einen @Namen YouTube oder TikTok. „Analysieren“ prüft den Link. Wähle anschließend eine Dauer oder „Ohne Limit“. Erst „Aufnahme starten“ öffnet das Studio. Mit „Stoppen &amp; speichern“ erhältst du eine MP4. „Abbrechen“ verwirft die Aufnahme nach Bestätigung.</p>
+      <h3>Live-Clip</h3>
+      <p>Bei YouTube kannst du bereits gesendete Abschnitte aus der verfügbaren Rückschau sichern. Im Studio schneidest du ab dem Beginn deiner eigenen Aufnahme. Mit M setzt du eine Marke, mit I und O die Schnittpunkte.</p>
+      <h3>Mediathek</h3>
+      <p>Hier findest du deine fertigen Dateien auch nach einem Neustart von Pull. Über den Papierkorb kannst du eine Datei und ihren Eintrag dauerhaft löschen.</p>
+    </dialog>
 
     <dialog id="studio" aria-labelledby="studio-name">
       <div class="studio-shell">
         <div class="studio-top">
           <div class="studio-brand">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6m4.5-9v12M12 3v18m4.5-15v12M21 9v6"/></svg>
+            <svg viewBox="0 0 32 32" aria-hidden="true"><use href="#pull-mark"/></svg>
             <b>PULL</b><span id="studio-name">Aufnahmestudio</span>
           </div>
           <button id="studio-back" type="button">
@@ -268,6 +337,7 @@
               <span id="studio-status" role="status"></span>
               <strong id="studio-time">00:00:00</strong>
             </div>
+            <button type="button" id="studio-cancel">Abbrechen</button>
             <button type="button" id="studio-stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>Stoppen &amp; speichern</button>
             <a id="studio-save" download hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>Aufnahme speichern</a>
           </div>
@@ -321,6 +391,8 @@
                 <div id="studio-selection"></div>
                 <div id="studio-pins"></div>
                 <input type="range" id="studio-seek" min="0" max="1" value="0" step="0.1" aria-label="Position in der Aufnahme">
+                <button type="button" class="studio-handle" id="studio-in-handle" role="slider" aria-label="Anfang des Ausschnitts" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" title="Anfang verschieben" disabled></button>
+                <button type="button" class="studio-handle" id="studio-out-handle" role="slider" aria-label="Ende des Ausschnitts" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" title="Ende verschieben" disabled></button>
               </div>
               <div class="studio-ticks" aria-hidden="true"><span>00:00:00</span><span></span><span></span><span></span><span></span></div>
               <div id="studio-markers"></div>
@@ -333,7 +405,7 @@
                 <h3><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8 8 12 12M8 16 20 4"/></svg>Ausschnitt</h3>
                 <output id="studio-duration" aria-label="Länge des Ausschnitts">00:00:00</output>
               </div>
-              <p>Spule in der Vorschau zur gewünschten Stelle und setze Anfang und Ende.</p>
+              <p>Ziehe die Griffe auf der Zeitleiste oder gib die Zeiten direkt ein.</p>
               <div class="studio-inout">
                 <label for="studio-in">Von</label>
                 <input id="studio-in" type="text" value="00:00:00" autocomplete="off" spellcheck="false">
@@ -342,9 +414,11 @@
                 <input id="studio-out" type="text" value="00:00:00" autocomplete="off" spellcheck="false">
                 <button id="studio-set-out" type="button" title="Ende an der Abspielposition setzen (O)" aria-label="Ende an der Abspielposition setzen">Setzen <kbd>O</kbd></button>
               </div>
-              <div class="studio-presets">
-                <button type="button" data-last="30">Letzte 30 Sek.</button>
-                <button type="button" data-last="60">Letzte Minute</button>
+              <div class="studio-presets" role="group" aria-label="Letzten Abschnitt auswählen">
+                <span>Letzte</span>
+                <button type="button" data-last="30" aria-label="Letzte 30 Sekunden">30 Sek.</button>
+                <button type="button" data-last="60" aria-label="Letzte Minute">1 Min.</button>
+                <button type="button" data-last="300" aria-label="Letzte 5 Minuten">5 Min.</button>
               </div>
               <button type="button" id="studio-audition"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 4 12 8-12 8Z"/></svg><span>Auswahl abspielen</span></button>
               <button type="button" id="studio-export">

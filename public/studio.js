@@ -1,12 +1,17 @@
+import { api, escapeHtml, formatBytes, formatElapsed, parseClientTime, readLiveRange, statusLabel } from "./media.js";
+
 // The player reads the recorder's local HLS event. Seeking and pausing never
 // change the server-side capture or open another connection to the platform.
-const studio = (() => {
+export function createStudio(state, refreshJobs, removeJob) {
   const panel = document.querySelector('#studio');
   const el = (name) => document.getElementById('studio-' + name);
   const video = el('video');
   const start = el('in');
   const end = el('out');
   const seek = el('seek');
+  const track = el('track');
+  const inHandle = el('in-handle');
+  const outHandle = el('out-handle');
   const presets = [...panel.querySelectorAll('[data-last]')];
   const overlays = panel.querySelector('.studio-overlays');
   const ticks = panel.querySelectorAll('.studio-ticks span');
@@ -179,12 +184,66 @@ const studio = (() => {
     const valid = Number.isSafeInteger(from) && Number.isSafeInteger(to) && to > from && to <= available;
     el('duration').textContent = valid ? formatElapsed(to - from) : '—';
     el('selection').hidden = !valid;
+    inHandle.hidden = outHandle.hidden = !valid;
+    inHandle.disabled = outHandle.disabled = !valid;
     if (valid) {
-      el('selection').style.left = (100 * from / available) + '%';
-      el('selection').style.right = (100 - 100 * to / available) + '%';
+      track.style.setProperty('--from', (100 * from / available) + '%');
+      track.style.setProperty('--to', (100 * to / available) + '%');
+      setHandleValues(inHandle, from, 0, to - 1);
+      setHandleValues(outHandle, to, from + 1, available);
     }
     el('audition').disabled = !valid || !video.readyState;
     el('export').disabled = exporting || !available || !['recording', 'complete'].includes(job.status);
+  }
+
+  function setHandleValues(handle, seconds, min, max) {
+    handle.dataset.align = seconds > available / 2 ? 'right' : 'left';
+    handle.setAttribute('aria-valuemin', min);
+    handle.setAttribute('aria-valuemax', max);
+    handle.setAttribute('aria-valuenow', seconds);
+    handle.setAttribute('aria-valuetext', formatElapsed(seconds));
+  }
+
+  function bindHandle(handle, field) {
+    const value = (key) => Number(handle.getAttribute('aria-value' + key));
+    function move(seconds) {
+      const next = Math.max(value('min'), Math.min(value('max'), Math.round(seconds)));
+      if (next === value('now')) return;
+      field.value = formatElapsed(next);
+      editSelection();
+    }
+
+    // Both handles sit outside the selection so a one-second clip stays editable.
+    // Keep the grab offset to avoid a jump when the pointer first moves.
+    let offset;
+    handle.onpointerdown = (event) => {
+      if (!event.isPrimary || event.button !== 0 || !available) return;
+      event.preventDefault();
+      handle.focus({ preventScroll: true });
+      handle.setPointerCapture(event.pointerId);
+      const rect = track.getBoundingClientRect();
+      offset = event.clientX - rect.left - rect.width * value('now') / available;
+      editSelection();
+    };
+    handle.onpointermove = (event) => {
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      const rect = track.getBoundingClientRect();
+      move((event.clientX - rect.left - offset) / rect.width * available);
+    };
+    handle.onkeydown = (event) => {
+      const step = event.shiftKey ? 5 : 1;
+      const now = value('now');
+      const keys = {
+        ArrowLeft: now - step, ArrowDown: now - step,
+        ArrowRight: now + step, ArrowUp: now + step,
+        PageDown: now - 10, PageUp: now + 10,
+        Home: value('min'), End: value('max')
+      };
+      if (!Object.hasOwn(keys, event.key)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      move(keys[event.key]);
+    };
   }
 
   function recent(seconds) {
@@ -253,7 +312,7 @@ const studio = (() => {
   function updateTimeline() {
     if (!job) return;
     // Only closed HLS segments can be played or exported while recording.
-    const duration = !video.readyState ? 0
+    const duration = !video.readyState ? (el('retry').hidden ? 0 : job.elapsedSeconds)
       : Number.isFinite(video.duration) ? video.duration : job.elapsedSeconds;
     const length = source === 'mp4' ? job.elapsedSeconds : Math.min(job.elapsedSeconds, Math.floor(duration + 0.001));
     if (available !== length) {
@@ -322,7 +381,7 @@ const studio = (() => {
       processing: 'Speichert', complete: 'Gespeichert', error: 'Fehler' })[job.status] || statusLabel(job.status);
     el('details').textContent = [job.formatLabel, formatBytes(job.size),
       job.recordingDuration ? 'Limit ' + formatElapsed(job.recordingDuration) : null].filter(Boolean).join(' · ');
-    el('stop').hidden = !running;
+    el('stop').hidden = el('cancel').hidden = !running;
     el('save').hidden = !finished;
     if (finished) el('save').href = job.downloadUrl;
     el('edge').hidden = finished;
@@ -357,9 +416,9 @@ const studio = (() => {
     autoRange = !edit?.range;
     [start.value, end.value] = edit?.range || ['00:00:00', '00:00:00'];
     el('title').textContent = el('title').title = job.title;
-    const platform = new URL(job.url).hostname.replace(/^(www|m)\./, '');
+    const platform = job.url ? new URL(job.url).hostname.replace(/^(www|m)\./, '') : 'Lokale Aufnahme';
     el('channel').textContent = job.uploader || platform;
-    el('stop').disabled = false;
+    el('stop').disabled = el('cancel').disabled = false;
     el('resolution').textContent = '';
     video.poster = job.thumbnail || '';
     video.muted = true;
@@ -380,9 +439,18 @@ const studio = (() => {
     history.replaceState(null, '', location.pathname + location.search);
   });
   el('back').onclick = () => panel.close();
+  el('cancel').onclick = async () => {
+    const id = job.id;
+    el('stop').disabled = el('cancel').disabled = true;
+    const error = await removeJob(id);
+    if (job?.id === id) {
+      el('stop').disabled = el('cancel').disabled = false;
+      if (error) feedback(error, true);
+    }
+  };
   el('stop').onclick = async () => {
     const id = job.id;
-    el('stop').disabled = true;
+    el('stop').disabled = el('cancel').disabled = true;
     hls?.stopLoad();
     try {
       await api(`/api/downloads/${id}/stop`, { method: 'POST' });
@@ -390,7 +458,7 @@ const studio = (() => {
     } catch (error) {
       if (job?.id === id) {
         hls?.startLoad();
-        el('stop').disabled = false;
+        el('stop').disabled = el('cancel').disabled = false;
         feedback(error.message, true);
       }
     }
@@ -434,6 +502,8 @@ const studio = (() => {
     } catch { feedback('Vollbild ist hier nicht verfügbar.', true); }
   };
   seek.oninput = () => jump(Number(seek.value));
+  bindHandle(inHandle, start);
+  bindHandle(outHandle, end);
   for (const input of [start, end]) input.oninput = editSelection;
   for (const button of presets) button.onclick = () => { recent(Number(button.dataset.last)); editSelection(); };
   el('set-in').onclick = () => setPoint(start);
@@ -462,4 +532,4 @@ const studio = (() => {
     event.preventDefault();
   });
   return { open, sync };
-})();
+}

@@ -39,8 +39,11 @@ export async function captureLive(job, command, baseArgs, rawPath) {
     '--downloader', 'ffmpeg', '--downloader-args', `ffmpeg_o:-progress pipe:1 -nostats ${hls}${limit}`,
     '--fixup', 'never', '--no-part', '-o', playlist, '-f', liveFormat(job.quality),
     ...job.authenticationArgs, job.sourceUrl
-  ], { detached, stdio: ['ignore', 'pipe', 'ignore'] });
+  ], { detached, stdio: ['ignore', 'pipe', 'pipe'] });
   job.process = child;
+  // Classify failures locally. Downloader logs may contain signed stream URLs.
+  let diagnostics = '';
+  child.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-4096); });
   createInterface({ input: child.stdout }).on('line', (line) => readProgress(job, line));
   // FFmpeg reports total_size=N/A for HLS. The .ts file grows as segments close.
   const sizeMonitor = setInterval(async () => {
@@ -87,8 +90,16 @@ export async function captureLive(job, command, baseArgs, rawPath) {
   if (failedToStart) throw new Error('yt-dlp konnte nicht gestartet werden.');
   const file = await stat(rawPath).catch(() => null);
   if (!file?.size) {
-    throw new Error(job.status === 'stopping' ? stoppedEarly
-      : 'Keine Stream-Daten empfangen. Prüfe, ob der Stream noch live ist, und analysiere den Link erneut.');
+    if (job.status === 'stopping') throw new Error(stoppedEarly);
+    if (/no space left/i.test(diagnostics)) throw new Error('Nicht genug freier Speicherplatz für die Aufnahme.');
+    if (/sign in|cookies|403 forbidden/i.test(diagnostics)) {
+      throw new Error('Zugriff auf den Stream abgelehnt. Prüfe deine Browser-Anmeldung und analysiere den Link erneut.');
+    }
+    if (/format is not available|no video formats/i.test(diagnostics)) {
+      throw new Error('Keine passende Bild- und Tonspur verfügbar. Versuche eine andere Qualität.');
+    }
+    if (/ffmpeg.*not (?:found|installed|available)/i.test(diagnostics)) throw new Error('FFmpeg fehlt. Bitte installiere FFmpeg und starte Pull neu.');
+    throw new Error('Keine Stream-Daten empfangen. Prüfe, ob der Stream noch live ist, und analysiere den Link erneut.');
   }
   job.size = file.size;
   job.elapsedSeconds = Math.round(job.elapsedSeconds);

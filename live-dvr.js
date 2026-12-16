@@ -14,7 +14,8 @@ function isMediaUrl(value) {
 }
 
 export function liveInputUrl(url) {
-  const { hostname, pathname } = new URL(url);
+  const { hostname, pathname: rawPath } = new URL(url);
+  const pathname = rawPath.replace(/^\/%40/, '/@');
   const host = hostname.replace(/\.$/, '');
   const channel = pathname.match(/^\/(@[^/]+|(?:channel|user|c)\/[^/]+)(?:\/(?:live|streams))?\/?$/i);
   if (/(^|\.)youtube\.com$/.test(host) && channel) {

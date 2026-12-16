@@ -8,15 +8,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureLive } from './live-capture.js';
+import { loadCompletedJobs, saveCompletedJob } from './library.js';
 import { downloadDvrClip, getDvrFormats, liveInputUrl, readPlaylist } from './live-dvr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DOWNLOAD_ROOT = path.join(__dirname, 'downloads');
+const DOWNLOAD_ROOT = path.resolve(process.env.PULL_DOWNLOAD_ROOT || path.join(__dirname, 'downloads'));
 const PUBLIC_ROOT = path.join(__dirname, 'public');
 const PORT = Number.parseInt(process.env.PORT || '3080', 10);
 const YTDLP_BIN = process.env.YTDLP_BIN || 'yt-dlp';
 const MAX_CONCURRENT_DOWNLOADS = 2;
-const JOB_RETENTION_MS = 24 * 60 * 60 * 1000;
+const ERROR_RETENTION_MS = 24 * 60 * 60 * 1000;
+const capabilities = { liveRecording: true, persistentLibrary: true };
 
 const app = express();
 const jobs = new Map();
@@ -525,13 +527,19 @@ async function runDownload(job) {
 async function completeDownload(job, finalPath) {
   const stat = await fs.stat(finalPath);
   if (job.status === 'cancelled') return;
-  job.filePath = finalPath;
-  job.size = stat.size;
-  job.status = 'complete';
-  job.progress = 100;
-  job.speed = 0;
-  job.eta = 0;
-  job.finishedAt = new Date().toISOString();
+  const completed = {
+    filePath: finalPath, size: stat.size, status: 'complete', progress: 100,
+    speed: 0, eta: 0, finishedAt: new Date().toISOString()
+  };
+  // Publish completion only after the restart metadata has reached disk.
+  try {
+    await saveCompletedJob(path.join(DOWNLOAD_ROOT, job.id), {
+      ...serializeJob({ ...job, ...completed }), filePath: finalPath
+    });
+  } catch {
+    job.warning = 'Die Datei wurde gespeichert. Der Mediathek-Eintrag konnte nicht dauerhaft gespeichert werden.';
+  }
+  if (job.status !== 'cancelled') Object.assign(job, completed);
 }
 
 async function runLiveJob(job, directory) {
@@ -548,7 +556,19 @@ async function runLiveJob(job, directory) {
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-c:a', 'aac', '-b:a', '192k');
   }
   if (job.status === 'cancelled') return;
-  await runFfmpegForJob(job, [...args, '-map', '0:v:0', '-map', '0:a:0?', '-movflags', '+faststart', output]);
+  // Never recover a partially written MP4 as a completed recording.
+  const partial = path.join(directory, 'export.part');
+  try {
+    await runFfmpegForJob(job, [...args, '-map', '0:v:0', '-map', job.live ? '0:a:0' : '0:a:0?',
+      '-movflags', '+faststart', '-f', 'mp4', partial]);
+  } catch (error) {
+    if (/matches no streams|does not contain any stream/i.test(error.message)) {
+      throw new Error('Der Stream hat keine vollständige Bild- und Tonspur geliefert. Bitte prüfe die Quelle und versuche eine andere Qualität.');
+    }
+    if (/no space left/i.test(error.message)) throw new Error('Nicht genug freier Speicherplatz für die MP4-Datei.');
+    throw error;
+  }
+  if (job.status !== 'cancelled') await fs.rename(partial, output);
   return output;
 }
 
@@ -740,7 +760,7 @@ function processQueue() {
 app.get('/api/health', async (request, response) => {
   try {
     const result = await runCommand(YTDLP_BIN, ['--version'], { timeoutMs: 5_000, maxOutput: 1024 });
-    response.json({ ok: true, version: result.stdout.trim() });
+    response.json({ ok: true, version: result.stdout.trim(), capabilities });
   } catch (error) {
     response.status(503).json({ ok: false, error: error.message });
   }
@@ -783,6 +803,7 @@ app.post('/api/info', async (request, response) => {
       duration: Number(data.duration) || null,
       durationLabel: formatDuration(data.duration),
       live,
+      capabilities,
       dvr: Boolean(replay),
       dvrStartSeconds: replay?.start ?? null,
       liveElapsedSeconds: replay?.end ?? null,
@@ -831,8 +852,17 @@ app.post('/api/downloads', (request, response) => {
     const session = authSession?.url === url && authSession.expiresAt > Date.now() ? authSession : null;
     const liveClip = request.body.liveClip === true;
     const live = Boolean(session?.liveId) && !liveClip;
+    if (live && request.body.live !== true) {
+      throw new Error('Das ist ein Livestream. Bitte starte die Aufnahme ausdrücklich über „Aufnahme starten“.');
+    }
     if ((liveClip || request.body.live === true || liveInputUrl(url) !== url) && !session?.liveId) {
       throw new Error('Bitte analysiere den Livestream erneut.');
+    }
+    if (request.body.authSession && !session) throw new Error('Die Linkprüfung ist abgelaufen. Bitte analysiere den Link erneut.');
+    if (live) {
+      const current = [...jobs.values()].find((job) => job.live && job.liveId === session.liveId
+        && job.sourceUrl === session.sourceUrl && ['starting', 'recording'].includes(job.status));
+      if (current) return response.status(202).json(serializeJob(current));
     }
     let dvr = null;
     let clip;
@@ -981,7 +1011,7 @@ app.delete('/api/downloads/:id', async (request, response) => {
   }
   const queueIndex = queue.findIndex((queued) => queued.id === job.id);
   if (queueIndex !== -1) queue.splice(queueIndex, 1);
-  if (job.live || job.liveClip) await job.done;
+  await job.done;
   jobs.delete(job.id);
   await fs.rm(path.join(DOWNLOAD_ROOT, job.id), { recursive: true, force: true });
   response.status(204).end();
@@ -1002,9 +1032,9 @@ app.use((error, request, response, next) => {
 });
 
 async function removeExpiredJobs() {
-  const cutoff = Date.now() - JOB_RETENTION_MS;
+  const cutoff = Date.now() - ERROR_RETENTION_MS;
   for (const job of jobs.values()) {
-    if (job.finishedAt && new Date(job.finishedAt).getTime() < cutoff) {
+    if (job.status === 'error' && job.finishedAt && new Date(job.finishedAt).getTime() < cutoff) {
       jobs.delete(job.id);
       await fs.rm(path.join(DOWNLOAD_ROOT, job.id), { recursive: true, force: true });
     }
@@ -1015,14 +1045,15 @@ async function removeExpiredJobs() {
 }
 
 await fs.mkdir(DOWNLOAD_ROOT, { recursive: true });
+for (const job of await loadCompletedJobs(DOWNLOAD_ROOT)) jobs.set(job.id, job);
 setInterval(() => void removeExpiredJobs(), 60 * 60 * 1000).unref();
 
 const isMainModule = process.argv[1]
   && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMainModule) {
-  const server = app.listen(PORT, () => {
-    console.log(`YT-DL Web läuft auf http://localhost:${PORT}`);
+  const server = app.listen(PORT, '127.0.0.1', () => {
+    console.log(`YT-DL Web läuft auf http://localhost:${server.address().port}`);
   });
   const shutdown = async () => {
     if (shuttingDown) return;
