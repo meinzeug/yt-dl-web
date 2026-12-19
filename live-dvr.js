@@ -1,5 +1,6 @@
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { restriction } from './youtube-guard.js';
 
 // YouTube's HLS media playlist contains timestamped, already aired segments.
 // Keep signed media URLs on the server and only fetch the selected interval.
@@ -75,7 +76,12 @@ async function requestMedia(url, userAgent, signal) {
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout
   });
-  if (!response.ok) throw new Error('Das Live-Segment ist nicht mehr verfügbar. Bitte analysiere den Link erneut.');
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    const error = new Error('Das Live-Segment ist nicht mehr verfügbar. Bitte analysiere den Link erneut.');
+    error.youtubeRestriction = restriction(`HTTP ${response.status}`);
+    throw error;
+  }
   return response;
 }
 
@@ -83,7 +89,8 @@ export async function readPlaylist(format, releaseTimestamp, signal) {
   try {
     const response = await requestMedia(format.url, format.userAgent, signal);
     return parsePlaylist(await response.text(), releaseTimestamp);
-  } catch {
+  } catch (error) {
+    if (error.youtubeRestriction) throw error;
     throw new Error('Die Live-Rückschau ist gerade nicht verfügbar. Bitte analysiere den Link erneut.');
   }
 }
@@ -118,7 +125,8 @@ export async function downloadDvrClip(job, file) {
       }
       job.progress = 95 * (index + 1) / parts.length;
     }
-  } catch {
+  } catch (error) {
+    if (error.youtubeRestriction) throw error;
     throw new Error('Ein Teil des Ausschnitts konnte nicht geladen werden. Bitte analysiere den Link erneut.');
   } finally {
     await output.close();

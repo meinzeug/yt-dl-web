@@ -1,5 +1,5 @@
 import { api, channelFromUrl, clipWindow, escapeHtml, formatBytes, formatElapsed, formatEta,
-  isActive, mediaKind, mediaUrl, parseClientTime, readLiveRange, statusLabel } from './media.js';
+  isActive, isYouTubeMedia, mediaKind, mediaUrl, parseClientTime, readLiveRange, statusLabel, thumbnailFor } from './media.js';
 import { createStudio } from './studio.js';
 
 const byId = (id) => document.getElementById(id);
@@ -13,6 +13,7 @@ const state = {
   liveClip: false,
   analyzedAt: 0,
   liveTimer: null,
+  blockYouTubeImages: true, // Wait for the local status before requesting any YouTube covers.
   jobs: [],
   polling: null,
   toastTimer: null
@@ -76,6 +77,73 @@ const elements = {
 };
 
 const studio = createStudio(state, refreshJobs, removeJob);
+
+const pauseBanner = byId('youtube-pause');
+const pauseChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('pull-youtube-pause') : null;
+let statusRequest = 0;
+let pauseTimer;
+let statusTimer;
+
+function showYouTubeStatus(status, share = true) {
+  // A late response from an earlier poll must not overwrite a new restriction.
+  ++statusRequest;
+  const until = Date.parse(status.pausedUntil);
+  const paused = until > Date.now();
+  const changed = state.blockYouTubeImages !== paused;
+  state.blockYouTubeImages = paused;
+  pauseBanner.hidden = !paused;
+  clearInterval(pauseTimer);
+  if (paused) {
+    const time = byId('youtube-until');
+    const date = new Date(until);
+    if (time.dateTime !== status.pausedUntil) {
+      time.dateTime = status.pausedUntil;
+      const anotherDay = date.toDateString() !== new Date().toDateString();
+      time.textContent = date.toLocaleString('de-DE', {
+        dateStyle: anotherDay ? 'short' : undefined, timeStyle: 'medium'
+      }) + ' Uhr';
+      if (share) pauseChannel?.postMessage(status);
+    }
+    const reason = status.reason || 'Andere Plattformen bleiben verfügbar.';
+    if (byId('youtube-reason').textContent !== reason) byId('youtube-reason').textContent = reason;
+    const tick = () => {
+      const seconds = Math.ceil((until - Date.now()) / 1000);
+      if (seconds <= 0) {
+        clearInterval(pauseTimer);
+        pauseBanner.hidden = true;
+        // Only re-enable remote covers after the server confirms the pause has ended.
+        return;
+      }
+      byId('youtube-remaining').textContent = 'Noch ' + formatElapsed(seconds);
+    };
+    pauseTimer = setInterval(tick, 1000);
+    tick();
+  }
+  if (changed) {
+    if (state.media && isYouTubeMedia(state.media)) showPreviewImage(state.media);
+    if (state.jobs.some(isYouTubeMedia)) renderJobs();
+  }
+}
+
+async function refreshYouTubeStatus() {
+  const request = ++statusRequest;
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => {
+    statusTimer = null;
+    if (!document.hidden) refreshYouTubeStatus();
+  }, 60_000);
+  try {
+    const status = await api('/api/youtube-status', { cache: 'no-store' });
+    if (request === statusRequest) showYouTubeStatus(status);
+  } catch { /* Keep the last known pause. Connectivity errors are shown by checkHealth/refreshJobs. */ }
+}
+
+if (pauseChannel) pauseChannel.onmessage = ({ data }) => showYouTubeStatus(data, false);
+
+function checkYouTubeError(error, media) {
+  if (error.youtube) showYouTubeStatus(error.youtube);
+  else if (isYouTubeMedia(media)) refreshYouTubeStatus();
+}
 
 function pressed(button, selected) {
   button.setAttribute('aria-pressed', String(selected));
@@ -239,6 +307,14 @@ function clearClipTimes() {
   updateClipControls();
 }
 
+function showPreviewImage(media) {
+  const thumbnail = thumbnailFor(media, state.blockYouTubeImages);
+  elements.previewImage.hidden = !thumbnail;
+  if (thumbnail) elements.previewImage.src = thumbnail;
+  else elements.previewImage.removeAttribute('src');
+  elements.previewImage.alt = thumbnail ? `Vorschaubild zu ${media.title}` : '';
+}
+
 function showMedia(media) {
   state.media = media;
   state.analyzedAt = Date.now();
@@ -266,16 +342,13 @@ function showMedia(media) {
     if (state.intent !== 'download') byId('download-error').textContent = 'Dieser Link führt zu einem Video. Du kannst es hier herunterladen.';
   }
   elements.previewType.hidden = live;
-  elements.previewImage.hidden = !media.thumbnail;
-  if (media.thumbnail) elements.previewImage.src = media.thumbnail;
-  else elements.previewImage.removeAttribute('src');
-  elements.previewImage.alt = media.thumbnail ? `Vorschaubild zu ${media.title}` : '';
+  showPreviewImage(media);
   elements.previewDuration.textContent = media.durationLabel || '—';
   elements.previewDuration.hidden = live || !media.durationLabel;
   elements.previewSource.textContent = sourceLabel(media);
   elements.previewTitle.textContent = media.title;
   elements.previewUploader.textContent = media.uploader;
-  const isYouTube = /youtube/i.test(media.extractor || '') || /(^|\.)youtu\.be$|(^|\.)youtube\.com$/i.test(new URL(media.url).hostname);
+  const isYouTube = isYouTubeMedia(media);
   elements.removeSponsors.disabled = !isYouTube;
   elements.sponsorOption.classList.toggle('disabled', !isYouTube);
   elements.sponsorHelp.textContent = isYouTube
@@ -340,8 +413,9 @@ async function analyze(event) {
   const controller = new AbortController();
   state.analysis = controller;
   elements.formError.textContent = '';
+  let url;
   try {
-    const url = mediaUrl(elements.urlInput.value, state.intent === 'clip' ? 'youtube' : byId('network').value, state.intent !== 'download');
+    url = mediaUrl(elements.urlInput.value, state.intent === 'clip' ? 'youtube' : byId('network').value, state.intent !== 'download');
     setBusy(true);
     const media = await api('/api/info', { method: 'POST', body: JSON.stringify({ url }), signal: controller.signal });
     if (controller.signal.aborted) return;
@@ -350,7 +424,10 @@ async function analyze(event) {
     }
     showMedia(media);
   } catch (error) {
-    if (!controller.signal.aborted) elements.formError.textContent = error.message;
+    if (!controller.signal.aborted) {
+      elements.formError.textContent = error.message;
+      checkYouTubeError(error, { url });
+    }
   } finally {
     if (state.analysis === controller) {
       state.analysis = null;
@@ -425,6 +502,7 @@ async function startDownload() {
     }
   } catch (error) {
     byId('download-error').textContent = error.message;
+    checkYouTubeError(error, payload);
   } finally {
     elements.downloadButton.disabled = byId('edit-url').disabled = false;
   }
@@ -527,13 +605,14 @@ function renderJobs() {
     return;
   }
   elements.downloadList.innerHTML = jobs.map((job) => {
+    const thumbnail = thumbnailFor(job, state.blockYouTubeImages);
     const discard = job.live && isActive(job);
     const removeLabel = discard ? 'Abbrechen' : isActive(job) ? 'Download abbrechen' : 'Eintrag und Datei löschen';
     const type = { live: 'Aufnahme', clip: 'Clip', audio: 'Audio', video: 'Video' }[mediaKind(job)];
     return `
       <article class="download-item" data-status="${job.status}" data-job="${job.id}">
-        <div class="item-thumb">${icon(mediaKind(job))}${job.thumbnail
-          ? `<img src="${escapeHtml(job.thumbnail)}" alt="">` : ''}</div>
+        <div class="item-thumb">${icon(mediaKind(job))}${thumbnail
+          ? `<img loading="lazy" src="${escapeHtml(thumbnail)}" alt="">` : ''}</div>
         <div class="item-main">
           <h3 title="${escapeHtml(job.title)}">${escapeHtml(job.title)}</h3>
           <div class="item-meta">
@@ -596,6 +675,12 @@ async function refreshJobs() {
       const previous = state.jobs[index];
       return job.id === previous.id && job.status === previous.status && job.warning === previous.warning;
     });
+    if (!sameRows && jobs.some((job) => job.status === 'error' && isYouTubeMedia(job)
+      && state.jobs.some((previous) => previous.id === job.id && previous.status !== 'error'))) {
+      // Avoid issuing cover requests while the new failure is being classified.
+      state.blockYouTubeImages = true;
+      refreshYouTubeStatus();
+    }
     state.jobs = jobs;
     studio.sync(jobs);
     if (!sameRows) renderJobs();
@@ -743,7 +828,7 @@ all('.filters button').forEach((b) => b.onclick = () => changeFilter(b.dataset.s
 all('[data-intent]').forEach((b) => b.onclick = () => setIntent(b.dataset.intent));
 byId('edit-url').onclick = () => { setIntent(state.intent); elements.urlInput.select(); };
 byId('network').onchange = () => { updateInput(); elements.urlInput.focus(); };
-elements.serviceState.onclick = checkHealth;
+elements.serviceState.onclick = () => { checkHealth(); refreshYouTubeStatus(); };
 elements.urlInput.oninput = updateInput;
 byId('clear-url').onclick = () => { elements.urlInput.value = ''; updateInput(); elements.urlInput.focus(); };
 byId('fallback-record').onclick = () => setLiveMode('record');
@@ -811,5 +896,9 @@ renderFavorites();
 renderJobs();
 setIntent('download', false);
 setMode('video');
+refreshYouTubeStatus();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !statusTimer) refreshYouTubeStatus();
+});
 checkHealth();
 refreshJobs();

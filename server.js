@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureLive } from './live-capture.js';
+import { isYouTubeUrl, restriction, YouTubeGuard, YouTubePause } from './youtube-guard.js';
 import { liveAudioArgs } from './live-audio.js';
 import { loadCompletedJobs, saveCompletedJob } from './library.js';
 import { downloadDvrClip, getDvrFormats, liveInputUrl, readPlaylist } from './live-dvr.js';
@@ -18,6 +19,7 @@ const PUBLIC_ROOT = path.join(__dirname, 'public');
 const PORT = Number.parseInt(process.env.PORT || '3080', 10);
 const YTDLP_BIN = process.env.YTDLP_BIN || 'yt-dlp';
 const MAX_CONCURRENT_DOWNLOADS = 2;
+const youtube = new YouTubeGuard(DOWNLOAD_ROOT);
 const ERROR_RETENTION_MS = 24 * 60 * 60 * 1000;
 const capabilities = { liveRecording: true, persistentLibrary: true };
 
@@ -121,8 +123,11 @@ function runCommand(command, args, { timeoutMs = 45_000, maxOutput = 16 * 1024 *
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (error) reject(error);
-      else resolve(result);
+      if (error) {
+        // A timeout or oversized response can follow an earlier refusal.
+        error.youtubeRestriction ??= restriction(stderr);
+        reject(error);
+      } else resolve(result);
     }
 
     child.on('error', (error) => {
@@ -144,17 +149,19 @@ function runCommand(command, args, { timeoutMs = 45_000, maxOutput = 16 * 1024 *
     });
     child.on('close', (code) => {
       if (code === 0) finish(null, { stdout, stderr });
-      else finish(new Error(cleanYtDlpError(stderr) || `yt-dlp wurde mit Code ${code} beendet.`));
+      else finish(downloaderError(stderr, `yt-dlp wurde mit Code ${code} beendet.`));
     });
   });
 }
 
-function cleanYtDlpError(raw) {
+function downloaderError(raw, fallback) {
   const lines = String(raw)
     .split(/\r?\n/)
     .map((line) => line.replace(/^ERROR:\s*/i, '').trim())
     .filter(Boolean);
-  return lines.at(-1)?.slice(0, 500) || '';
+  const error = new Error(lines.at(-1)?.slice(0, 500) || fallback);
+  error.youtubeRestriction = restriction(raw);
+  return error;
 }
 
 function formatDuration(seconds) {
@@ -218,7 +225,14 @@ function getAudioFormat(format) {
   return formats[format] || formats.mp3;
 }
 
-function getConfiguredAuthenticationArgs() {
+function getConfiguredAuthenticationArgs(url, sessionArgs) {
+  // An automatically selected browser profile (including a previous successful
+  // session on another site) must never be reused for a YouTube request.
+  if (isYouTubeUrl(url)) {
+    const cookieFile = process.env.PULL_YOUTUBE_COOKIES;
+    return cookieFile ? ['--cookies', cookieFile] : [];
+  }
+  if (sessionArgs) return sessionArgs;
   if (process.env.YTDLP_COOKIES) {
     return ['--cookies', process.env.YTDLP_COOKIES];
   }
@@ -244,8 +258,8 @@ function getBrowserProfileRoot(browser) {
   return parts ? path.join(os.homedir(), ...parts) : null;
 }
 
-async function getAuthenticationCandidates() {
-  const configured = getConfiguredAuthenticationArgs();
+async function getAuthenticationCandidates(url) {
+  const configured = getConfiguredAuthenticationArgs(url);
   if (process.env.YTDLP_COOKIES || process.env.YTDLP_COOKIES_AUTO !== '1') {
     return [configured];
   }
@@ -295,6 +309,17 @@ function getYtDlpBaseArgs(url) {
   ];
 
   const hostname = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
+  if (isYouTubeUrl(url)) {
+    // Pace extraction inside each job too. Do not retry refusals or skip
+    // unavailable fragments in a loop before the server can see the failure.
+    args.push('--sleep-requests', '2', '--sleep-subtitles', '5',
+      '--retries', '0', '--extractor-retries', '0', '--fragment-retries', '0',
+      '--abort-on-unavailable-fragments', '--concurrent-fragments', '1');
+  } else {
+    // Do not hand a third-party session to a YouTube extractor on redirects
+    // or embedded videos. Users can submit the direct YouTube link instead.
+    args.push('--use-extractors', 'default,-youtube.*');
+  }
   if (/(^|\.)tiktokv?\.com$/.test(hostname)) {
     args.push('--plugin-dirs', path.join(__dirname, 'yt-dlp-plugins'));
     // TikTok rejects yt-dlp's default User-Agent (yt-dlp/yt-dlp#17604).
@@ -370,7 +395,7 @@ function buildDownloadArgs(job, outputTemplate, { includeClip = true } = {}) {
     'download:__YTDL_PROGRESS__%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s',
     '--print',
     'after_move:__YTDL_FILE__%(filepath)s',
-    ...(job.authenticationArgs ?? getConfiguredAuthenticationArgs()),
+    ...getConfiguredAuthenticationArgs(sourceUrl, job.authenticationArgs),
     '-o',
     outputTemplate
   ];
@@ -411,13 +436,16 @@ function buildDownloadArgs(job, outputTemplate, { includeClip = true } = {}) {
   return [...base, '-f', video.selector, '--merge-output-format', 'mp4', sourceUrl];
 }
 
-async function fetchMediaInfo(url) {
-  const candidates = await getAuthenticationCandidates();
+async function fetchMediaInfo(url, { candidates, run = runCommand } = {}) {
+  const isYouTube = isYouTubeUrl(url);
+  const sessions = isYouTube
+    ? [getConfiguredAuthenticationArgs(url)]
+    : candidates ?? await getAuthenticationCandidates(url);
   let lastAuthenticationError = null;
 
-  for (const authenticationArgs of candidates) {
+  for (const authenticationArgs of sessions) {
     try {
-      const result = await runCommand(YTDLP_BIN, [
+      const result = await run(YTDLP_BIN, [
         ...getYtDlpBaseArgs(url),
         '--dump-single-json',
         '--no-playlist',
@@ -426,9 +454,15 @@ async function fetchMediaInfo(url) {
         ...authenticationArgs,
         url
       ]);
-      preferredAuthenticationArgs = authenticationArgs;
+      if (!isYouTube) preferredAuthenticationArgs = authenticationArgs;
       return { ...result, authenticationArgs };
     } catch (error) {
+      if (isYouTube) {
+        if (/requested format is not available|no video formats found/i.test(error.message)) {
+          throw new Error('YouTube hat keine abspielbaren Formate geliefert. Die Analyse wurde ohne weiteren Versuch beendet. ' + error.message, { cause: error });
+        }
+        throw error;
+      }
       if (!isAuthenticationError(error)) throw error;
       lastAuthenticationError = error;
     }
@@ -437,8 +471,7 @@ async function fetchMediaInfo(url) {
   if (/(^|\.)tiktokv?\.com$/.test(new URL(url).hostname)) {
     throw new Error('TikTok verlangt eine gültige Anmeldung. Melde dich im Browser an und versuche es erneut.');
   }
-  const detail = lastAuthenticationError?.message || 'YouTube hat alle verfügbaren Sitzungen abgelehnt.';
-  throw new Error(`Keine gültige YouTube-Sitzung gefunden. ${detail}`);
+  throw lastAuthenticationError ?? new Error('Keine gültige Sitzung für diese Plattform gefunden.');
 }
 
 function parseProgressLine(job, line) {
@@ -492,6 +525,7 @@ async function runDownload(job) {
     );
   } catch (error) {
     const canRetryLocally = job.clip
+      && !job.youtube
       && !useLocalTrim
       && /ffmpeg|section|range|fragment/i.test(error.message);
     if (!canRetryLocally || job.status === 'cancelled') throw error;
@@ -549,7 +583,8 @@ async function runLiveJob(job, directory) {
   const output = path.join(directory, `${name} [${job.live ? 'Live' : 'Live-Clip'} ${job.id.slice(0, 8)}].mp4`);
   const args = ['-hide_banner', '-loglevel', 'error', '-abort_on', 'empty_output', '-y'];
   if (job.live) {
-    await captureLive(job, YTDLP_BIN, getYtDlpBaseArgs(job.sourceUrl), raw);
+    await captureLive(job, YTDLP_BIN, getYtDlpBaseArgs(job.sourceUrl), raw,
+      job.youtube ? (reason) => youtube.pause(reason) : undefined);
     args.push('-i', raw, '-c:v', 'copy', ...liveAudioArgs());
   } else {
     const offset = job.dvr ? await downloadDvrClip(job, raw) : job.clip.start;
@@ -637,7 +672,7 @@ function runYtDlpDownload(job, args) {
     child.on('close', (code, signal) => {
       if (job.status === 'cancelled') return finish(() => resolve(''));
       if (code === 0) return finish(() => resolve(reportedFile));
-      finish(() => reject(new Error(cleanYtDlpError(stderr) || `Download beendet (${signal || code}).`)));
+      finish(() => reject(downloaderError(stderr, `Download beendet (${signal || code}).`)));
     });
   });
 }
@@ -675,7 +710,7 @@ function runFfmpegForJob(job, args) {
     child.on('close', (code, signal) => {
       if (job.status === 'cancelled') return resolve();
       if (code === 0) return resolve();
-      reject(new Error(cleanYtDlpError(stderr) || `FFmpeg wurde beendet (${signal || code}).`));
+      reject(downloaderError(stderr, `FFmpeg wurde beendet (${signal || code}).`));
     });
   });
 }
@@ -729,14 +764,20 @@ function enqueue(options) {
 function processQueue() {
   // A bounded export slot keeps clips usable even when both recorders are busy.
   while (!shuttingDown) {
-    const index = queue.findIndex((job) => job.liveClip ? !exportingClip : activeDownloads < MAX_CONCURRENT_DOWNLOADS);
+    const index = queue.findIndex((job) => {
+      if (job.youtube && youtube.active.has('download')) return false;
+      return job.liveClip ? !exportingClip : activeDownloads < MAX_CONCURRENT_DOWNLOADS;
+    });
     if (index < 0) return;
     const [job] = queue.splice(index, 1);
     if (job.liveClip) exportingClip = true;
     else activeDownloads += 1;
     if (job.live) job.status = 'starting';
     if (job.liveClip) job.status = 'downloading';
-    job.done = runDownload(job)
+    // Re-check at execution time. A refusal must stop previously queued jobs too.
+    job.done = (job.youtube
+      ? youtube.run('download', () => runDownload(job), job.controller.signal)
+      : runDownload(job))
       .catch((error) => {
         if (job.status !== 'cancelled') {
           job.status = 'error';
@@ -768,50 +809,73 @@ app.get('/api/health', async (request, response) => {
   }
 });
 
+app.get('/api/youtube-status', (_request, response) => {
+  response.set('Cache-Control', 'no-store').json(youtube.status());
+});
+
+function sendPause(response, error) {
+  const seconds = Math.max(1, Math.ceil((Date.parse(error.status.pausedUntil) - Date.now()) / 1000));
+  const status = { ...error.status, active: youtube.active.size > 0 };
+  response.set('Retry-After', String(seconds)).status(429).json({ error: error.message, youtube: status });
+}
+
+async function analyzeMedia(url, input) {
+  const { stdout, authenticationArgs } = await fetchMediaInfo(input);
+  const data = JSON.parse(stdout);
+  const live = data.is_live === true || data.live_status === 'is_live';
+  if (data.live_status === 'is_upcoming') throw new Error('Der Livestream hat noch nicht begonnen.');
+  if (!live && (input !== url || /\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/live\/?$/.test(new URL(url).pathname))) {
+    throw new Error('Dieser Kanal ist gerade nicht live.');
+  }
+  const liveId = live ? String(data.id || '') : null;
+  if (live && !/^[\w-]+$/.test(liveId)) throw new Error('Der Livestream konnte nicht eindeutig erkannt werden.');
+  const releaseTimestamp = Number(data.release_timestamp) || null;
+  const formats = live ? getDvrFormats(data) : [];
+  // Missing replay data must never block recording from now on.
+  const replay = formats.length ? await readPlaylist(formats.at(-1), releaseTimestamp).catch(error => {
+    if (error.youtubeRestriction) throw error;
+    return null;
+  }) : null;
+  const authSession = randomUUID();
+  authSessions.set(authSession, {
+    args: authenticationArgs,
+    url,
+    sourceUrl: live && /^youtube$/i.test(data.extractor_key || data.extractor)
+      ? `https://www.youtube.com/watch?v=${liveId}` : input,
+    liveId,
+    uploader: data.uploader || data.channel,
+    dvr: replay && { formats, releaseTimestamp, start: replay.start, end: replay.end, measuredAt: Date.now() },
+    expiresAt: Date.now() + 30 * 60 * 1000
+  });
+  return {
+    url,
+    authSession,
+    title: data.title || 'Unbenanntes Video',
+    uploader: data.uploader || data.channel || data.extractor_key || 'Unbekannte Quelle',
+    thumbnail: data.thumbnail || null,
+    duration: Number(data.duration) || null,
+    durationLabel: formatDuration(data.duration),
+    live,
+    capabilities,
+    dvr: Boolean(replay),
+    dvrStartSeconds: replay?.start ?? null,
+    liveElapsedSeconds: replay?.end ?? null,
+    extractor: data.extractor_key === 'PullTikTokLive' ? 'TikTok' : data.extractor_key || data.extractor || null
+  };
+}
+
 app.post('/api/info', async (request, response) => {
   try {
     const url = validateMediaUrl(request.body?.url);
     const input = liveInputUrl(url);
-    const { stdout, authenticationArgs } = await fetchMediaInfo(input);
-    const data = JSON.parse(stdout);
-    const live = data.is_live === true || data.live_status === 'is_live';
-    if (data.live_status === 'is_upcoming') throw new Error('Der Livestream hat noch nicht begonnen.');
-    if (!live && (input !== url || /\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/live\/?$/.test(new URL(url).pathname))) {
-      throw new Error('Dieser Kanal ist gerade nicht live.');
-    }
-    const liveId = live ? String(data.id || '') : null;
-    if (live && !/^[\w-]+$/.test(liveId)) throw new Error('Der Livestream konnte nicht eindeutig erkannt werden.');
-    const releaseTimestamp = Number(data.release_timestamp) || null;
-    const formats = live ? getDvrFormats(data) : [];
-    // Missing replay data must never block recording from now on.
-    const replay = formats.length ? await readPlaylist(formats.at(-1), releaseTimestamp).catch(() => null) : null;
-    const authSession = randomUUID();
-    authSessions.set(authSession, {
-      args: authenticationArgs,
-      url,
-      sourceUrl: live && /^youtube$/i.test(data.extractor_key || data.extractor)
-        ? `https://www.youtube.com/watch?v=${liveId}` : input,
-      liveId,
-      uploader: data.uploader || data.channel,
-      dvr: replay && { formats, releaseTimestamp, start: replay.start, end: replay.end, measuredAt: Date.now() },
-      expiresAt: Date.now() + 30 * 60 * 1000
-    });
-    response.json({
-      url,
-      authSession,
-      title: data.title || 'Unbenanntes Video',
-      uploader: data.uploader || data.channel || data.extractor_key || 'Unbekannte Quelle',
-      thumbnail: data.thumbnail || null,
-      duration: Number(data.duration) || null,
-      durationLabel: formatDuration(data.duration),
-      live,
-      capabilities,
-      dvr: Boolean(replay),
-      dvrStartSeconds: replay?.start ?? null,
-      liveElapsedSeconds: replay?.end ?? null,
-      extractor: data.extractor_key === 'PullTikTokLive' ? 'TikTok' : data.extractor_key || data.extractor || null
-    });
+    const controller = new AbortController();
+    response.once('close', () => controller.abort());
+    const media = isYouTubeUrl(input)
+      ? await youtube.run('analysis', () => analyzeMedia(url, input), controller.signal)
+      : await analyzeMedia(url, input);
+    response.json(media);
   } catch (error) {
+    if (error instanceof YouTubePause) return sendPause(response, error);
     if (/not (?:currently )?live|livestream has ended|no live streams/i.test(error.message)) {
       return response.status(400).json({ error: 'Dieser Kanal ist gerade nicht live.' });
     }
@@ -849,9 +913,9 @@ app.post('/api/downloads', (request, response) => {
     const audioFormat = String(request.body?.audioFormat || 'mp3');
     const selection = mode === 'audio' ? getAudioFormat(audioFormat) : getVideoFormat(quality);
     const extractor = String(request.body?.extractor || '').slice(0, 100);
-    const isYouTube = /youtube/i.test(extractor) || /(^|\.)youtu\.be$|(^|\.)youtube\.com$/i.test(new URL(url).hostname);
     const authSession = authSessions.get(String(request.body?.authSession || ''));
     const session = authSession?.url === url && authSession.expiresAt > Date.now() ? authSession : null;
+    const isYouTube = isYouTubeUrl(url) || isYouTubeUrl(session?.sourceUrl || url) || Boolean(session?.dvr);
     const liveClip = request.body.liveClip === true;
     const live = Boolean(session?.liveId) && !liveClip;
     if (live && request.body.live !== true) {
@@ -887,11 +951,18 @@ app.post('/api/downloads', (request, response) => {
     if (live && activeDownloads >= MAX_CONCURRENT_DOWNLOADS) {
       return response.status(409).json({ error: 'Beide Plätze sind belegt. Bitte beende zuerst eine Aufnahme oder einen Download.' });
     }
+    if (isYouTube) {
+      youtube.check();
+      if (live && youtube.active.has('download')) {
+        return response.status(409).json({ error: 'Es läuft bereits ein YouTube-Download oder eine Aufnahme. Bitte warte bis zum Ende.' });
+      }
+    }
     const job = enqueue({
       url,
       live, liveClip, liveId: session?.liveId, dvr, recordingDuration,
       uploader: session?.uploader,
-      controller: dvr ? new AbortController() : null,
+      youtube: isYouTube,
+      controller: isYouTube ? new AbortController() : null,
       sourceUrl: session?.sourceUrl || url,
       title: String(request.body?.title || 'Neuer Download').slice(0, 300),
       thumbnail: typeof request.body?.thumbnail === 'string' ? request.body.thumbnail.slice(0, 2048) : null,
@@ -899,7 +970,7 @@ app.post('/api/downloads', (request, response) => {
       quality,
       audioFormat,
       extractor,
-      authenticationArgs: session?.args ?? getConfiguredAuthenticationArgs(),
+      authenticationArgs: getConfiguredAuthenticationArgs(session?.sourceUrl || url, session?.args),
       clip,
       tools: {
         preciseCut: request.body?.preciseCut === true,
@@ -913,6 +984,7 @@ app.post('/api/downloads', (request, response) => {
     });
     response.status(202).json(job);
   } catch (error) {
+    if (error instanceof YouTubePause) return sendPause(response, error);
     response.status(400).json({ error: error.message });
   }
 });
@@ -949,6 +1021,7 @@ app.post('/api/downloads/:id/clip', async (request, response) => {
 
 function stopRecording(job) {
   job.status = 'stopping';
+  if (!job.stopCapture) job.controller?.abort(new Error('Die Aufnahme wurde vor dem Start gestoppt.'));
   job.stopCapture?.();
 }
 
@@ -1074,7 +1147,9 @@ if (isMainModule) {
 
 export {
   app,
+  youtube,
   buildDownloadArgs,
+  fetchMediaInfo,
   formatDuration,
   getAudioFormat,
   getVideoFormat,

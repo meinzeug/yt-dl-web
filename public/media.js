@@ -11,8 +11,25 @@ export async function api(path, options = {}) {
   }
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Unbekannter Serverfehler.');
+  if (!response.ok) {
+    const error = new Error(data.error || 'Unbekannter Serverfehler.');
+    if (data.youtube) error.youtube = data.youtube;
+    throw error;
+  }
   return data;
+}
+
+export function isYouTubeMedia(media) {
+  return /^youtube/i.test(media.extractor || '') || [media.url, media.thumbnail].some((value) => {
+    if (!value) return false;
+    try {
+      return /(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|ytimg\.com|googlevideo\.com|youtubei?\.googleapis\.com|youtubeeducation\.com)\.*$/i.test(new URL(value).hostname);
+    } catch { return false; }
+  });
+}
+
+export function thumbnailFor(media, blockYouTube) {
+  return blockYouTube && isYouTubeMedia(media) ? null : media.thumbnail;
 }
 
 export function formatBytes(bytes) {

@@ -58,7 +58,7 @@ Am einfachsten startest du alles mit:
 ./start.sh
 ```
 
-Das Skript installiert bei Bedarf die Node-Pakete, aktiviert automatisch Cookies aus einem vorhandenen Browser, sucht einen freien Port und öffnet das Dashboard. Wenn ein Browser mehrere Profile besitzt und YouTube eine Sitzung ablehnt, findet das Backend automatisch ein funktionierendes Profil und verwendet es auch für den anschließenden Download. Beendet wird es mit `Strg+C`.
+Das Skript installiert bei Bedarf die Node-Pakete, sucht einen freien Port und öffnet das Dashboard. Beendet wird es mit `Strg+C`. Für YouTube verwendet Pull in der Voreinstellung keine Cookies aus Browserprofilen oder Dateien. Für andere Plattformen kann das Startskript weiterhin vorhandene Sitzungen auswählen.
 
 Die für aktuelle YouTube-JavaScript-Challenges benötigte Node-Laufzeit und offizielle `yt-dlp-ejs`-Komponente werden automatisch verwendet.
 
@@ -77,6 +77,23 @@ Für die Entwicklung mit automatischem Neustart:
 npm run dev
 ```
 
+## Schutz vor zu vielen YouTube-Anfragen
+
+Pull lässt pro Server höchstens eine YouTube-Analyse und einen YouTube-Transfer gleichzeitig zu. Ein Transfer kann ein Download, eine Live-Aufnahme oder ein Abruf aus der Online-Rückschau sein. Bereits lokal aufgezeichnetes Material lässt sich auch während einer Pause schneiden und speichern.
+
+| Auslöser | Verhalten |
+| --- | --- |
+| Neuer Start einer Analyse oder eines Transfers | Mindestens 10 Sekunden Abstand zum vorherigen YouTube-Start |
+| 20 Starts innerhalb der letzten 60 Minuten | Pause, bis der älteste Start aus dem Zeitfenster fällt |
+| HTTP 429, ausdrückliche Drosselung oder Bot-Prüfung | 6 Stunden Pause |
+| HTTP 403 oder „Dieser Inhalt ist nicht verfügbar“ | 30 Minuten vorsorgliche Pause, da auch ein einzelner Inhalt betroffen sein kann |
+
+Eine Analyse und der anschließende Download zählen zusammen als zwei Starts. Ein Start kann mehrere HTTP-Anfragen erzeugen. Innerhalb von yt-dlp liegen zusätzlich zwei Sekunden zwischen den Anfragen zur Ermittlung der Videodaten. Pull schaltet die Wiederholungen für Extraktion, Übertragung und einzelne Fragmente bei YouTube aus. Es wechselt bei Fehlern weder das Browserprofil noch die Anmeldemethode. Für ein eingebettetes YouTube-Video bitte den direkten YouTube-Link verwenden.
+
+Die Zeiten sind lokale Vorsichtsmaßnahmen. Sie garantieren keine Freigabe durch YouTube. Die Oberfläche zeigt Grund und Ende der Pause an. Betroffene wartende Aufträge werden beim Startversuch mit einem Hinweis beendet. Nach der Pause kannst du sie bewusst neu anstoßen. Andere Anbieter und die Mediathek bleiben verfügbar.
+
+Pull speichert den gemeinsamen Stundenzähler und das Ende der Pause in `.pull-youtube.json` im Download-Verzeichnis. Die Datei enthält ausschließlich Startzeiten, Ablaufzeit und eine Fehlerkategorie. Ein Neustart oder ein weiterer Server mit derselben Mediathek übernimmt diese Werte. Den aktuellen Status liefert `GET /api/youtube-status`. Abgewiesene YouTube-Anfragen erhalten HTTP 429 und einen `Retry-After`-Header in Sekunden.
+
 ## Konfiguration
 
 | Variable | Standard | Bedeutung |
@@ -84,8 +101,9 @@ npm run dev
 | `PORT` | `3080` | HTTP-Port des lokalen Dashboards auf `127.0.0.1` |
 | `PULL_DOWNLOAD_ROOT` | `downloads/` im Projekt | Verzeichnis für Medien und Mediathek-Einträge |
 | `YTDLP_BIN` | `yt-dlp` | Pfad oder Name der yt-dlp-Datei |
-| `YTDLP_COOKIES` | – | Pfad zu einer Netscape-Cookie-Datei für Plattform-Logins |
-| `YTDLP_COOKIES_FROM_BROWSER` | – | Browserprofil für yt-dlp, z. B. `firefox` oder `chrome:Default` |
+| `PULL_YOUTUBE_COOKIES` | – | Optionaler Pfad zu einer ausschließlich für YouTube gewählten Cookie-Datei im Netscape-Format |
+| `YTDLP_COOKIES` | – | Pfad zu einer Netscape-Cookie-Datei für andere Plattformen |
+| `YTDLP_COOKIES_FROM_BROWSER` | – | Browserprofil für andere Plattformen, z. B. `firefox` oder `chrome:Default` |
 
 ## Mediathek
 
@@ -97,7 +115,7 @@ Wenn Pull nach einem Update eine veraltete Serverversion meldet, schließe laufe
 
 - Das Dashboard verarbeitet bewusst immer nur ein einzelnes Video, keine Playlists.
 - Welche Qualitätsstufen, Untertitel und Metadaten verfügbar sind, hängt von der jeweiligen Plattform und dem konkreten Inhalt ab.
-- Zwei Downloads oder Aufnahmen können gleichzeitig laufen. Normale Downloads warten bei Bedarf. Eine neue Live-Aufnahme braucht sofort einen freien Platz. Zusätzlich kann jeweils ein Live-Ausschnitt exportiert werden.
+- Zwei Downloads oder Aufnahmen können gleichzeitig laufen. Für YouTube gilt zusätzlich das Limit von einem Transfer. Normale Downloads warten bei Bedarf. Eine neue Live-Aufnahme braucht sofort einen freien Platz. Zusätzlich kann jeweils ein lokaler Live-Ausschnitt exportiert werden.
 - Lokale und private Netzwerkadressen werden als Downloadquelle abgelehnt.
-- Falls YouTube eine Anmeldung verlangt, kann ein vorhandenes Browserprofil beispielsweise mit `YTDLP_COOKIES_FROM_BROWSER=firefox npm start` genutzt werden.
+- Eine optionale Cookie-Datei für YouTube enthält vertrauliche Anmeldedaten. Speichere sie außerhalb des Projekts und schütze sie vor dem Zugriff anderer Benutzer.
 - Lade nur Inhalte herunter, für die du die notwendigen Rechte besitzt, und beachte die Nutzungsbedingungen der jeweiligen Plattform.

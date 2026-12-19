@@ -36,6 +36,14 @@
 
     <main class="container">
       <p class="server-warning" id="server-warning" role="alert" hidden></p>
+      <div class="youtube-pause" id="youtube-pause" hidden>
+        <svg aria-hidden="true"><use href="/icons.svg#clock"/></svg>
+        <div role="status" aria-atomic="true">
+          <strong>Pull pausiert YouTube-Abrufe bis <time id="youtube-until"></time></strong>
+          <p id="youtube-reason"></p>
+        </div>
+        <span id="youtube-remaining" role="timer" aria-label="Verbleibende Pause"></span>
+      </div>
       <section class="hero" id="composer" aria-labelledby="page-title">
         <div class="hero-content">
           <h1 id="page-title">Neuer Download</h1>
@@ -307,6 +315,8 @@
       <div class="row-title"><h2 id="help-heading">Hilfe zu Pull</h2><button class="icon" type="button" data-close aria-label="Schließen"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button></div>
       <h3>Video &amp; Audio</h3>
       <p>Füge einen Link ein und wähle nach der Analyse das Format. Pull unterstützt unter anderem YouTube, TikTok, Instagram, Twitch, Vimeo und SoundCloud.</p>
+      <h3>Schutzpause für YouTube</h3>
+      <p>Pull begrenzt, wie oft es Links auf YouTube prüft und Downloads startet. Bei einer Pause siehst du oben, wann du es erneut versuchen kannst. Andere Plattformen und deine gespeicherten Dateien bleiben verfügbar.</p>
       <h3>Livestream aufnehmen</h3>
       <p>Füge einen Stream-Link ein oder wähle für einen @Namen YouTube oder TikTok. „Analysieren“ prüft den Link. Wähle anschließend eine Dauer oder „Ohne Limit“. Erst „Aufnahme starten“ öffnet das Studio. Mit „Stoppen &amp; speichern“ erhältst du eine MP4. „Abbrechen“ verwirft die Aufnahme nach Bestätigung.</p>
       <h3>Live-Clip</h3>

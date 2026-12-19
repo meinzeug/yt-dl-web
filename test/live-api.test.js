@@ -66,7 +66,10 @@ before(async () => {
   delete process.env.YTDLP_COOKIES;
   delete process.env.YTDLP_COOKIES_FROM_BROWSER;
   delete process.env.YTDLP_COOKIES_AUTO;
-  const { app } = await import('../server.js');
+  const { app, youtube } = await import('../server.js');
+  // The fake livestream exits after 15 seconds. Exercise the real queue with a
+  // short gap here. The production interval is covered in youtube-guard.test.js.
+  youtube.intervalMs = 20;
   // The server must have initialized the isolated root before submitting jobs.
   await access(process.env.PULL_DOWNLOAD_ROOT);
   server = app.listen(0, '127.0.0.1');
@@ -91,8 +94,8 @@ async function request(endpoint, method = 'GET', status = 200, body) {
   return data;
 }
 
-async function waitForJob(id, status, ready = () => true) {
-  const deadline = Date.now() + 15_000;
+async function waitForJob(id, status, ready = () => true, timeout = 15_000) {
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const job = await request(`/api/downloads/${id}`);
     if (job.status === status && ready(job)) return job;
@@ -303,7 +306,8 @@ test('Server-Neustart erhält die laufende Aufnahme als MP4, ohne die Sitzung zu
     const { id } = await request('/api/downloads', 'POST', 202, {
       ...media, thumbnail: 'https://example.com/image.jpg?signature=transient-test-key'
     });
-    await waitForJob(id, 'recording', job => job.elapsedSeconds > 0 && job.size > 0);
+    // A standalone server uses the full ten-second gap after the analysis.
+    await waitForJob(id, 'recording', job => job.elapsedSeconds > 0 && job.size > 0, 25_000);
     // Let the application's SIGTERM handler finish and save the active recording.
     return { id, authSession: media.authSession };
   });

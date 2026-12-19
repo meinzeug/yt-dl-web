@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { restriction } from './youtube-guard.js';
 
 function liveFormat(quality) {
   const limit = ['2160', '1440', '1080', '720', '480'].includes(quality)
@@ -20,7 +21,7 @@ function readProgress(job, line) {
   if (job.status === 'starting') job.status = 'recording';
 }
 
-export async function captureLive(job, command, baseArgs, rawPath) {
+export async function captureLive(job, command, baseArgs, rawPath, onRestriction) {
   if (job.status === 'cancelled') return;
   const stoppedEarly = 'Die Aufnahme wurde vor dem ersten Stream-Datenpaket gestoppt.';
   if (job.status === 'stopping') throw new Error(stoppedEarly);
@@ -89,6 +90,12 @@ export async function captureLive(job, command, baseArgs, rawPath) {
   if (job.status === 'cancelled') return;
   if (failedToStart) throw new Error('yt-dlp konnte nicht gestartet werden.');
   const file = await stat(rawPath).catch(() => null);
+  const reason = code !== 0 && onRestriction && restriction(diagnostics);
+  if (reason) {
+    const pause = await onRestriction(reason);
+    if (!file?.size) throw pause;
+    job.warning = pause.message + ' Der empfangene Teil wurde gespeichert.';
+  }
   if (!file?.size) {
     if (job.status === 'stopping') throw new Error(stoppedEarly);
     if (/no space left/i.test(diagnostics)) throw new Error('Nicht genug freier Speicherplatz für die Aufnahme.');
@@ -103,7 +110,7 @@ export async function captureLive(job, command, baseArgs, rawPath) {
   }
   job.size = file.size;
   job.elapsedSeconds = Math.round(job.elapsedSeconds);
-  if (code !== 0) {
+  if (code !== 0 && !reason) {
     job.warning = 'Die Aufnahme wurde unterbrochen. Der empfangene Teil wurde gespeichert.';
   }
 }

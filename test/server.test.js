@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   buildDownloadArgs,
+  fetchMediaInfo,
   formatDuration,
   getAudioFormat,
   getVideoFormat,
@@ -92,10 +93,116 @@ test('übergibt nur freigegebene Werkzeuge an yt-dlp', () => {
   assert.ok(args.includes('chrome:Profile 5'));
 });
 
-test('erkennt YouTube-Authentifizierungsfehler für den Profil-Fallback', () => {
+test('erkennt Authentifizierungsfehler für den Profil-Fallback anderer Anbieter', () => {
   assert.equal(isAuthenticationError(new Error('Sign in to confirm you’re not a bot')), true);
   assert.equal(isAuthenticationError(new Error('The provided cookies are no longer valid')), true);
   assert.equal(isAuthenticationError(new Error('kwallet-query failed with return code 1')), true);
   assert.equal(isAuthenticationError(new Error('failed to decrypt cookie')), true);
   assert.equal(isAuthenticationError(new Error('Requested format is not available')), false);
+});
+
+function configureCookies(t, values) {
+  for (const key of ['PULL_YOUTUBE_COOKIES', 'YTDLP_COOKIES', 'YTDLP_COOKIES_FROM_BROWSER', 'YTDLP_COOKIES_AUTO']) {
+    const original = process.env[key];
+    t.after(() => {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    });
+    if (values[key] === undefined) delete process.env[key];
+    else process.env[key] = values[key];
+  }
+}
+
+function downloadArgs(url, authenticationArgs) {
+  return buildDownloadArgs({ url, authenticationArgs, mode: 'video', tools: {} }, 'test.%(ext)s');
+}
+
+test('bremst YouTube-Analysen und Downloads und trennt fremde Extraktoren', async () => {
+  const url = 'https://youtu.be/abcdefghijk';
+  const info = await fetchMediaInfo(url, { run: async (_command, args) => ({ args }) });
+  for (const args of [info.args, downloadArgs(url)]) {
+    for (const option of ['--retries', '--extractor-retries', '--fragment-retries']) {
+      assert.equal(args[args.indexOf(option) + 1], '0');
+    }
+    assert.equal(args[args.indexOf('--sleep-requests') + 1], '2');
+    assert.ok(args.includes('--abort-on-unavailable-fragments'));
+    assert.ok(!args.includes('--use-extractors'));
+  }
+  const other = downloadArgs('https://example.com/embedded');
+  assert.equal(other[other.indexOf('--use-extractors') + 1], 'default,-youtube.*');
+  assert.ok(!other.includes('--sleep-requests'));
+});
+
+test('YouTube ignoriert automatische Browserprofile und globale Cookies bei Analyse und Download', async (t) => {
+  configureCookies(t, { YTDLP_COOKIES_AUTO: '1', YTDLP_COOKIES_FROM_BROWSER: 'chrome' });
+  const profile = ['--cookies-from-browser', 'chrome:Profile 5'];
+  const run = async (_command, args) => ({ args, stdout: '{}', stderr: '' });
+  // Another site already succeeded with a browser login.
+  await fetchMediaInfo('https://example.com/video', { candidates: [profile], run });
+
+  for (const url of ['https://www.youtube.com/@kanal/live', 'https://youtu.be/example']) {
+    const info = await fetchMediaInfo(url, { run });
+    assert.deepEqual(info.authenticationArgs, []);
+    for (const args of [info.args, downloadArgs(url), downloadArgs(url, profile)]) {
+      assert.ok(args.includes('--ignore-config'));
+      assert.ok(!args.some(arg => arg.startsWith('--cookies')));
+    }
+    process.env.YTDLP_COOKIES = '/tmp/cookies.txt';
+  }
+  assert.ok(downloadArgs('https://example.com/video').includes('/tmp/cookies.txt'));
+});
+
+test('YouTube verwendet nur die eigens konfigurierte Datei, andere Anbieter erhalten sie nicht', async (t) => {
+  const file = '/tmp/youtube-only.txt';
+  configureCookies(t, { PULL_YOUTUBE_COOKIES: file, YTDLP_COOKIES_FROM_BROWSER: 'firefox' });
+  const url = 'https://music.youtube.com/watch?v=example';
+  const info = await fetchMediaInfo(url, { run: async (_command, args) => ({ args }) });
+  assert.deepEqual(info.authenticationArgs, ['--cookies', file]);
+  for (const args of [info.args, downloadArgs(url), downloadArgs(url, ['--cookies-from-browser', 'chrome'])]) {
+    assert.equal(args.filter(arg => arg === '--cookies').length, 1);
+    assert.ok(args.includes(file));
+    assert.ok(!args.includes('--cookies-from-browser'));
+  }
+  const other = downloadArgs('https://example.com/video');
+  assert.ok(!other.includes(file));
+  assert.ok(other.includes('firefox'));
+});
+
+test('bei YouTube-Fehlern kein zweites Profil und kein erneuter anonymer Abruf', async (t) => {
+  configureCookies(t, { PULL_YOUTUBE_COOKIES: '/tmp/youtube-only.txt' });
+  for (const message of [
+    'Requested format is not available', 'No video formats found!',
+    'Sign in to confirm you’re not a bot', 'The provided cookies are no longer valid',
+    'Video unavailable. This content isn’t available.', 'HTTP Error 429: Too Many Requests'
+  ]) {
+    const calls = [];
+    await assert.rejects(fetchMediaInfo('https://youtu.be/example', {
+      candidates: [['--cookies-from-browser', 'chrome'], ['--cookies-from-browser', 'chrome:Profile 1'], []],
+      run: async (_command, args) => {
+        calls.push(args);
+        throw new Error(message);
+      }
+    }), error => {
+      assert.ok(error.message.includes(message));
+      if (/format/i.test(message)) assert.match(error.message, /keine abspielbaren Formate/);
+      return true;
+    });
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('/tmp/youtube-only.txt'));
+    assert.ok(!calls[0].includes('--cookies-from-browser'));
+  }
+});
+
+test('andere Anbieter können bei Anmeldefehlern weiter ihre konfigurierten Sitzungen prüfen', async () => {
+  const calls = [];
+  const result = await fetchMediaInfo('https://www.tiktok.com/video', {
+    candidates: [['--cookies-from-browser', 'firefox'], []],
+    run: async (_command, args) => {
+      calls.push(args);
+      if (args.includes('--cookies-from-browser')) throw new Error('The provided cookies are no longer valid');
+      return { stdout: '{}', stderr: '' };
+    }
+  });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(result.authenticationArgs, []);
 });

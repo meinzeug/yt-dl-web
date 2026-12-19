@@ -1,4 +1,4 @@
-import { api, escapeHtml, formatBytes, formatElapsed, parseClientTime, readLiveRange, statusLabel } from "./media.js";
+import { api, escapeHtml, formatBytes, formatElapsed, parseClientTime, readLiveRange, statusLabel, thumbnailFor } from "./media.js";
 
 // The player reads the recorder's local HLS event. Seeking and pausing never
 // change the server-side capture or open another connection to the platform.
@@ -420,7 +420,9 @@ export function createStudio(state, refreshJobs, removeJob) {
     el('channel').textContent = job.uploader || platform;
     el('stop').disabled = el('cancel').disabled = false;
     el('resolution').textContent = '';
-    video.poster = job.thumbnail || '';
+    const poster = thumbnailFor(job, state.blockYouTubeImages);
+    if (poster) video.poster = poster;
+    else video.removeAttribute('poster');
     video.muted = true;
     updateVolume();
     feedback();

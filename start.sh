@@ -34,8 +34,8 @@ if [[ ! -d node_modules/express || ! -f node_modules/hls.js/dist/hls.light.min.j
   npm install
 fi
 
-# Eine explizite Cookie-Konfiguration hat immer Vorrang. Andernfalls wird ein
-# vorhandener Browser automatisch verwendet, damit YouTube nicht als Bot blockt.
+# Diese automatische Auswahl gilt nur für andere Plattformen. Für YouTube
+# lässt der Server ausschließlich die separat angegebene Cookie-Datei zu.
 if [[ -z "${YTDLP_COOKIES:-}" && -z "${YTDLP_COOKIES_FROM_BROWSER:-}" ]]; then
   if [[ -f "$SCRIPT_DIR/cookies.txt" ]]; then
     export YTDLP_COOKIES="$SCRIPT_DIR/cookies.txt"
@@ -60,9 +60,9 @@ if [[ -z "${YTDLP_COOKIES:-}" && -z "${YTDLP_COOKIES_FROM_BROWSER:-}" ]]; then
     COOKIE_SOURCE="keine Browser-Cookies gefunden"
   fi
 elif [[ -n "${YTDLP_COOKIES:-}" ]]; then
-  COOKIE_SOURCE="${YTDLP_COOKIES}"
+  COOKIE_SOURCE="explizite Cookie-Datei"
 else
-  COOKIE_SOURCE="${YTDLP_COOKIES_FROM_BROWSER}"
+  COOKIE_SOURCE="explizit gewählter Browser"
 fi
 
 port_is_busy() {
@@ -83,7 +83,12 @@ export PORT="$APP_PORT"
 
 APP_URL="http://localhost:$APP_PORT"
 
-printf 'Cookies: %s\n' "$COOKIE_SOURCE"
+if [[ -n "${PULL_YOUTUBE_COOKIES:-}" ]]; then
+  printf 'YouTube verwendet nur die separat angegebene Cookie-Datei.\n'
+else
+  printf 'YouTube läuft ohne Cookies und ohne Zugriff auf Browserprofile.\n'
+fi
+printf 'Cookies für andere Plattformen: %s\n' "$COOKIE_SOURCE"
 printf 'Starte Dashboard auf %s …\n\n' "$APP_URL"
 
 node server.js &
