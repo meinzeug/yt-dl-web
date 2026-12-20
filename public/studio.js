@@ -1,4 +1,6 @@
 import { api, escapeHtml, formatBytes, formatElapsed, parseClientTime, readLiveRange, statusLabel, thumbnailFor } from "./media.js";
+import { galaxyAction, galaxyError } from './galaxy.js';
+import { t, serverMessage, clipLabel } from './i18n.js';
 
 // The player reads the recorder's local HLS event. Seeking and pausing never
 // change the server-side capture or open another connection to the platform.
@@ -23,6 +25,7 @@ export function createStudio(state, refreshJobs, removeJob) {
   let available = 0;
   let marks = [];
   let previousExports = '';
+  let previousSendButton = '';
   let retryTimer;
   let loadingTimer;
   let levels;
@@ -59,10 +62,10 @@ export function createStudio(state, refreshJobs, removeJob) {
     if (!job || !source || retryTimer) return;
     clearTimeout(loadingTimer);
     if (failures++ >= 3) {
-      showWait('Vorschau nicht verfügbar. Der Aufnahmestatus bleibt oben sichtbar.', true);
+      showWait(t('Vorschau nicht verfügbar. Der Aufnahmestatus bleibt oben sichtbar.'), true);
       return;
     }
-    showWait('Vorschau wird neu verbunden …');
+    showWait(t('Vorschau wird neu verbunden …'));
     retryTimer = setTimeout(() => {
       retryTimer = null;
       if (job) loadPlayer(job.status === 'complete');
@@ -74,7 +77,7 @@ export function createStudio(state, refreshJobs, removeJob) {
     retryTimer = null;
     source = finished ? 'mp4' : 'm3u8';
     const url = `/api/downloads/${job.id}/studio/recording.${source}`;
-    showWait(finished ? 'Aufnahme wird geladen …' : 'Vorschau wird geladen …');
+    showWait(finished ? t('Aufnahme wird geladen …') : t('Vorschau wird geladen …'));
     loadingTimer = setTimeout(playbackError, 18_000);
     if (!finished && window.Hls?.isSupported()) {
       hls = new Hls({ enableWorker: false, liveSyncDurationCount: 2, backBufferLength: 30, maxBufferLength: 18 });
@@ -87,7 +90,7 @@ export function createStudio(state, refreshJobs, removeJob) {
       video.src = url;
     } else {
       clearTimeout(loadingTimer);
-      showWait('Dieser Browser unterstützt keine Live-Vorschau. Die Aufnahme läuft weiter.', true);
+      showWait(t('Dieser Browser unterstützt keine Live-Vorschau. Die Aufnahme läuft weiter.'), true);
       return;
     }
     if (!finished) play();
@@ -95,7 +98,7 @@ export function createStudio(state, refreshJobs, removeJob) {
 
   function play() {
     video.play().catch((error) => {
-      if (error.name === 'NotAllowedError') feedback('Starte die Vorschau über die Wiedergabetaste.');
+      if (error.name === 'NotAllowedError') feedback(t('Starte die Vorschau über die Wiedergabetaste.'));
     });
   }
 
@@ -103,10 +106,10 @@ export function createStudio(state, refreshJobs, removeJob) {
     if (!job) return;
     const playing = !video.paused && !video.ended;
     el('play-icon').setAttribute('d', playing ? 'M6 4h4v16H6ZM14 4h4v16h-4Z' : 'M6 4v16l13-8Z');
-    el('play').setAttribute('aria-label', playing ? 'Vorschau pausieren' : 'Vorschau abspielen');
+    el('play').setAttribute('aria-label', playing ? t('Vorschau pausieren') : t('Vorschau abspielen'));
     const edge = playing && source === 'm3u8' && video.currentTime >= liveEdge() - 1.5;
     el('edge').dataset.edge = el('view').dataset.edge = String(edge);
-    el('view').textContent = !playing ? 'Pause' : edge ? 'Live' : 'Wiedergabe';
+    el('view').textContent = !playing ? t('Pause') : edge ? 'Live' : t('Wiedergabe');
     el('position').textContent = formatElapsed(video.currentTime);
     seek.value = video.currentTime;
     seek.setAttribute('aria-valuetext', formatElapsed(video.currentTime));
@@ -136,13 +139,13 @@ export function createStudio(state, refreshJobs, removeJob) {
 
   function audition(until) {
     playUntil = until;
-    el('audition').querySelector('span').textContent = until === null ? 'Auswahl abspielen' : 'Vorschau beenden';
+    el('audition').querySelector('span').textContent = until === null ? t('Auswahl abspielen') : t('Vorschau beenden');
   }
 
   function updateVolume() {
     const muted = video.muted || !video.volume;
     el('volume').value = muted ? 0 : video.volume;
-    el('mute').title = muted ? 'Ton einschalten' : 'Ton ausschalten';
+    el('mute').title = muted ? t('Ton einschalten') : t('Ton ausschalten');
     el('mute').setAttribute('aria-label', el('mute').title);
     el('sound-icon').setAttribute('d', muted ? 'm16 10 5 5m0-5-5 5' : 'M16 8q4 4 0 8m3-11q7 7 0 14');
   }
@@ -284,11 +287,11 @@ export function createStudio(state, refreshJobs, removeJob) {
       el('pins').append(pin);
       const group = document.createElement('div');
       const go = document.createElement('button');
-      go.textContent = `Marke ${index + 1} · ${formatElapsed(time)}`;
+      go.textContent = t('Marke {index} · {time}', { index: index + 1, time: formatElapsed(time) });
       go.onclick = () => jump(time);
       const remove = document.createElement('button');
       remove.textContent = '×';
-      remove.setAttribute('aria-label', `Marke ${index + 1} entfernen`);
+      remove.setAttribute('aria-label', t('Marke {index} entfernen', { index: index + 1 }));
       remove.onclick = () => {
         marks.splice(index, 1);
         drawMarks();
@@ -333,17 +336,18 @@ export function createStudio(state, refreshJobs, removeJob) {
 
   function showClips(jobs) {
     const clips = jobs.filter((clip) => clip.sourceJobId === job.id);
-    const signature = clips.map((clip) => clip.id + clip.status).join();
+    const signature = clips.map((clip) => clip.id + clip.status + galaxyAction(clip) + galaxyError(clip)).join();
     if (signature === previousExports) return;
     previousExports = signature;
     el('count').textContent = clips.length;
     el('exports').innerHTML = clips.length ? clips.map((clip) => `
       <div class="studio-clip">
-        <div><strong>${escapeHtml(clip.clipLabel)}</strong>
-          <small>${escapeHtml(clip.error || (clip.downloadUrl ? 'MP4 · ' + formatBytes(clip.size) : statusLabel(clip.status)))}</small>
+        <div><strong>${escapeHtml(clipLabel(clip.clipLabel))}</strong>
+          <small>${escapeHtml(serverMessage(clip.error) || (clip.downloadUrl ? 'MP4 · ' + formatBytes(clip.size) : statusLabel(clip.status)))}</small>
         </div>
-        ${clip.downloadUrl ? `<a href="${clip.downloadUrl}" download>Speichern</a>` : ''}
-      </div>`).join('') : '<p>Hier erscheinen deine exportierten Ausschnitte.</p>';
+        ${clip.downloadUrl ? `<a href="${clip.downloadUrl}" download>${t('Speichern')}</a>${galaxyAction(clip)}` : ''}
+        ${galaxyError(clip) ? `<small role="alert">${escapeHtml(galaxyError(clip))}</small>` : ''}
+      </div>`).join('') : `<p>${t('Hier erscheinen deine exportierten Ausschnitte.')}</p>`;
   }
 
   async function exportClip() {
@@ -352,9 +356,9 @@ export function createStudio(state, refreshJobs, removeJob) {
       const range = readLiveRange(start, end, available);
       exporting = true;
       drawSelection();
-      feedback('Ausschnitt wird exportiert …');
+      feedback(t('Ausschnitt wird exportiert …'));
       await api(`/api/downloads/${id}/clip`, { method: 'POST', body: JSON.stringify(range) });
-      if (job?.id === id) feedback('Der Export erscheint unter „Meine Clips“.');
+      if (job?.id === id) feedback(t('Der Export erscheint unter „Meine Clips“.'));
       await refreshJobs();
     } catch (error) {
       if (job?.id === id) feedback(error.message, true);
@@ -377,20 +381,28 @@ export function createStudio(state, refreshJobs, removeJob) {
     const running = ['starting', 'recording'].includes(job.status);
     panel.dataset.phase = job.status;
     el('time').textContent = formatElapsed(job.elapsedSeconds);
-    el('status').textContent = ({ starting: 'Verbindet', recording: 'REC', stopping: 'Stoppt',
-      processing: 'Speichert', complete: 'Gespeichert', error: 'Fehler' })[job.status] || statusLabel(job.status);
-    el('details').textContent = [job.formatLabel, formatBytes(job.size),
+    el('status').textContent = ({ starting: t('Verbindet'), recording: 'REC', stopping: t('Stoppt'),
+      processing: t('Speichert'), complete: t('Gespeichert'), error: t('Fehler') })[job.status] || statusLabel(job.status);
+    el('details').textContent = [t(job.formatLabel), formatBytes(job.size),
       job.recordingDuration ? 'Limit ' + formatElapsed(job.recordingDuration) : null].filter(Boolean).join(' · ');
     el('stop').hidden = el('cancel').hidden = !running;
     el('save').hidden = !finished;
     if (finished) el('save').href = job.downloadUrl;
+    const sendButton = galaxyAction(job);
+    if (sendButton !== previousSendButton) {
+      previousSendButton = sendButton;
+      el('galaxy').hidden = !sendButton;
+      el('galaxy').innerHTML = sendButton;
+    }
+    el('send-error').hidden = !galaxyError(job);
+    el('send-error').textContent = galaxyError(job);
     el('edge').hidden = finished;
     el('hint').hidden = !running;
     el('alert').hidden = !job.warning && !job.error;
-    el('alert').textContent = job.error || job.warning || '';
+    el('alert').textContent = serverMessage(job.error || job.warning || '');
     if (job.status === 'error') {
       releasePlayer();
-      showWait('Aufnahme nicht verfügbar.');
+      showWait(t('Aufnahme nicht verfügbar.'));
       el('wait').querySelector('i').hidden = true;
     } else if (finished && source !== 'mp4') {
       audition(null);
@@ -398,7 +410,7 @@ export function createStudio(state, refreshJobs, removeJob) {
     } else if (job.status === 'recording' && job.size && !source) {
       loadPlayer(false);
     } else if (!source) {
-      showWait(running ? 'Warte auf die ersten Videodaten …' : 'Aufnahme wird gespeichert …');
+      showWait(running ? t('Warte auf die ersten Videodaten …') : t('Aufnahme wird gespeichert …'));
     }
     updateTimeline();
     showClips(jobs);
@@ -416,7 +428,7 @@ export function createStudio(state, refreshJobs, removeJob) {
     autoRange = !edit?.range;
     [start.value, end.value] = edit?.range || ['00:00:00', '00:00:00'];
     el('title').textContent = el('title').title = job.title;
-    const platform = job.url ? new URL(job.url).hostname.replace(/^(www|m)\./, '') : 'Lokale Aufnahme';
+    const platform = job.url ? new URL(job.url).hostname.replace(/^(www|m)\./, '') : t('Lokale Aufnahme');
     el('channel').textContent = job.uploader || platform;
     el('stop').disabled = el('cancel').disabled = false;
     el('resolution').textContent = '';
@@ -436,6 +448,10 @@ export function createStudio(state, refreshJobs, removeJob) {
 
   panel.addEventListener('close', () => {
     job = null;
+    previousSendButton = '';
+    el('galaxy').replaceChildren();
+    el('galaxy').hidden = true;
+    el('exports').replaceChildren();
     releasePlayer();
     video.removeAttribute('poster');
     history.replaceState(null, '', location.pathname + location.search);
@@ -501,7 +517,7 @@ export function createStudio(state, refreshJobs, removeJob) {
       if (document.fullscreenElement) await document.exitFullscreen();
       else if (el('monitor').requestFullscreen) await el('monitor').requestFullscreen();
       else video.webkitEnterFullscreen();
-    } catch { feedback('Vollbild ist hier nicht verfügbar.', true); }
+    } catch { feedback(t('Vollbild ist hier nicht verfügbar.'), true); }
   };
   seek.oninput = () => jump(Number(seek.value));
   bindHandle(inHandle, start);

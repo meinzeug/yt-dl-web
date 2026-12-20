@@ -1,13 +1,20 @@
 import express from 'express';
-import { spawn } from 'node:child_process';
+import { spawnMedia, signalMedia, terminateMedia } from './media-process.js';
+import { listConnections } from './tailscale.js';
+import { TailscaleAccount, TailscaleError } from './tailscale-api.js';
+import { checkPhone, checkTunnel, Gateway, GatewayUnavailable } from './gateway.js';
+import { getBrowserProfileRoot, loginOptions, selectedAuthentication, validateLogin } from './profiles.js';
+import { checkTransferTarget, listTransferTargets, sendToGalaxy } from './galaxy-transfer.js';
+import { mediaFetch, resetMediaConnections } from './media-fetch.js';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { isIP } from 'node:net';
-import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureLive } from './live-capture.js';
+import { loadLocalMediaProxy, mediaFormat, mediaProxy, mediaProxyError, OFFLINE_MESSAGE, onProxyFailure, routingSettings, saveRoutingMode, validPort } from './media-proxy.js';
+import { browserThumbnail, sourceThumbnail, installYouTubeThumbnails } from './youtube-thumbnails.js';
 import { isYouTubeUrl, restriction, YouTubeGuard, YouTubePause } from './youtube-guard.js';
 import { liveAudioArgs } from './live-audio.js';
 import { loadCompletedJobs, saveCompletedJob } from './library.js';
@@ -23,6 +30,13 @@ const youtube = new YouTubeGuard(DOWNLOAD_ROOT);
 const ERROR_RETENTION_MS = 24 * 60 * 60 * 1000;
 const capabilities = { liveRecording: true, persistentLibrary: true };
 
+loadLocalMediaProxy();
+const gateway = new Gateway();
+const tailnet = new TailscaleAccount();
+onProxyFailure(() => {
+  gateway.reset();
+  resetMediaConnections();
+});
 const app = express();
 const jobs = new Map();
 const authSessions = new Map();
@@ -31,14 +45,65 @@ let activeDownloads = 0;
 let exportingClip = false;
 let shuttingDown = false;
 let preferredAuthenticationArgs = null;
+const transfers = new Set();
+const analyses = new Set();
+let routeUsers = 0;
+
+// Hold the route across asynchronous checks, authentication, and response bodies.
+// A closed browser tab must not release this lock while yt-dlp is still running.
+async function withRoute(task) {
+  routeUsers++;
+  try {
+    await gateway.requireConnection();
+    return await task();
+  } finally {
+    routeUsers--;
+  }
+}
+
+function hasExternalWork() {
+  return routeUsers > 0 || analyses.size > 0 || [...jobs.values()].some(job => !job.clipInput &&
+    !['complete', 'cancelled', 'error'].includes(job.status));
+}
+
+async function monitorNetwork() {
+  if (shuttingDown || !mediaProxy() || !hasExternalWork()) return;
+  const state = await gateway.refresh();
+  if (!state.paused) return processQueue();
+  resetMediaConnections();
+  for (const child of analyses) terminateMedia(child);
+  for (const job of jobs.values()) {
+    if (!job.done || job.clipInput || !['queued', 'starting', 'recording', 'downloading'].includes(job.status)) continue;
+    job.connectionLost = true;
+    if (job.live) stopRecording(job);
+    else {
+      job.controller?.abort(new GatewayUnavailable());
+      terminateMedia(job.process);
+    }
+  }
+}
+
+function localJson(request, response, next) {
+  const host = request.get('host');
+  const port = request.socket.localPort;
+  const origin = request.get('origin');
+  const site = request.get('sec-fetch-site');
+  if (![`localhost:${port}`, `127.0.0.1:${port}`].includes(host)
+      || (origin && origin !== 'http://' + host) || (site && site !== 'same-origin')
+      || (request.method !== 'GET' && !request.is('application/json'))) {
+    return response.status(403).json({ error: 'Diese Aktion ist nur direkt im lokalen Dashboard möglich.' });
+  }
+  next();
+}
 
 app.disable('x-powered-by');
 app.use((request, response, next) => {
   response.set({
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: https:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    'Content-Security-Policy': `default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY'
+    'X-Frame-Options': 'DENY',
+    'X-DNS-Prefetch-Control': 'off'
   });
   next();
 });
@@ -92,6 +157,7 @@ function validateMediaUrl(value) {
     throw new Error('Die URL konnte nicht gelesen werden.');
   }
 
+  if (parsed.username || parsed.password) throw new Error('Links mit Zugangsdaten sind nicht erlaubt.');
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error('Es werden nur HTTP- und HTTPS-Links unterstützt.');
   }
@@ -109,13 +175,17 @@ function validateMediaUrl(value) {
 
 function runCommand(command, args, { timeoutMs = 45_000, maxOutput = 16 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnMedia(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    if (!args.includes('--version')) {
+      analyses.add(child);
+      child.once('close', () => analyses.delete(child));
+    }
     let stdout = '';
     let stderr = '';
     let settled = false;
 
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      signalMedia(child, 'SIGKILL');
       finish(new Error('Die Anfrage hat zu lange gedauert.'));
     }, timeoutMs);
 
@@ -140,7 +210,7 @@ function runCommand(command, args, { timeoutMs = 45_000, maxOutput = 16 * 1024 *
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
       if (stdout.length > maxOutput) {
-        child.kill('SIGKILL');
+        signalMedia(child, 'SIGKILL');
         finish(new Error('Die Antwort des Video-Dienstes war zu groß.'));
       }
     });
@@ -149,12 +219,16 @@ function runCommand(command, args, { timeoutMs = 45_000, maxOutput = 16 * 1024 *
     });
     child.on('close', (code) => {
       if (code === 0) finish(null, { stdout, stderr });
+      else if (gateway.status().status === 'offline' && !args.includes('--version')) finish(new GatewayUnavailable());
+      else if (code === 125) finish(new Error('Netzwerkschutz nicht verfügbar. Der Abruf wurde gesperrt.'));
       else finish(downloaderError(stderr, `yt-dlp wurde mit Code ${code} beendet.`));
     });
   });
 }
 
 function downloaderError(raw, fallback) {
+  const proxyError = mediaProxyError(raw);
+  if (proxyError) return proxyError;
   const lines = String(raw)
     .split(/\r?\n/)
     .map((line) => line.replace(/^ERROR:\s*/i, '').trim())
@@ -180,7 +254,7 @@ function serializeJob(job) {
     id: job.id,
     url: job.url,
     title: job.title,
-    thumbnail: job.thumbnail,
+    thumbnail: browserThumbnail(job.thumbnail),
     mode: job.mode,
     live: job.live,
     liveClip: Boolean(job.liveClip),
@@ -197,6 +271,7 @@ function serializeJob(job) {
     eta: job.eta,
     size: job.size,
     error: job.error,
+    galaxyTransfer: job.galaxyTransfer || null,
     createdAt: job.createdAt,
     finishedAt: job.finishedAt,
     downloadUrl: job.status === 'complete' ? `/api/downloads/${job.id}/file` : null
@@ -226,9 +301,11 @@ function getAudioFormat(format) {
 }
 
 function getConfiguredAuthenticationArgs(url, sessionArgs) {
-  // An automatically selected browser profile (including a previous successful
-  // session on another site) must never be reused for a YouTube request.
-  if (isYouTubeUrl(url)) {
+  // Only an explicit YouTube selection can enable a browser profile here.
+  const isYouTube = isYouTubeUrl(url);
+  const chosen = selectedAuthentication(isYouTube ? 'youtube' : 'other');
+  if (chosen) return chosen;
+  if (isYouTube) {
     const cookieFile = process.env.PULL_YOUTUBE_COOKIES;
     return cookieFile ? ['--cookies', cookieFile] : [];
   }
@@ -247,20 +324,9 @@ function isAuthenticationError(error) {
     .test(String(error?.message || error));
 }
 
-function getBrowserProfileRoot(browser) {
-  const roots = {
-    chrome: ['.config', 'google-chrome'],
-    chromium: ['.config', 'chromium'],
-    brave: ['.config', 'BraveSoftware', 'Brave-Browser'],
-    edge: ['.config', 'microsoft-edge']
-  };
-  const parts = roots[browser];
-  return parts ? path.join(os.homedir(), ...parts) : null;
-}
-
 async function getAuthenticationCandidates(url) {
   const configured = getConfiguredAuthenticationArgs(url);
-  if (process.env.YTDLP_COOKIES || process.env.YTDLP_COOKIES_AUTO !== '1') {
+  if (routingSettings().auth.other !== 'default' || process.env.YTDLP_COOKIES || process.env.YTDLP_COOKIES_AUTO !== '1') {
     return [configured];
   }
 
@@ -305,16 +371,25 @@ function getYtDlpBaseArgs(url) {
     '--js-runtimes',
     `node:${process.execPath}`,
     '--remote-components',
-    'ejs:github'
+    'ejs:github',
+    '--retries', '0', '--extractor-retries', '0', '--fragment-retries', '0',
+    '--abort-on-unavailable-fragments'
   ];
+
+  const proxy = mediaProxy();
+  if (proxy) {
+    // yt-dlp launches FFmpeg for live streams and ranged clips. Its _i
+    // options must apply to every remote input, independently of ffmpeg_o.
+    args.push('--proxy', proxy, '--downloader-args',
+      `ffmpeg_i:-http_proxy ${proxy} -protocol_whitelist http,https,httpproxy,tcp,tls,crypto,data`);
+  }
 
   const hostname = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
   if (isYouTubeUrl(url)) {
     // Pace extraction inside each job too. Do not retry refusals or skip
     // unavailable fragments in a loop before the server can see the failure.
     args.push('--sleep-requests', '2', '--sleep-subtitles', '5',
-      '--retries', '0', '--extractor-retries', '0', '--fragment-retries', '0',
-      '--abort-on-unavailable-fragments', '--concurrent-fragments', '1');
+      '--concurrent-fragments', '1');
   } else {
     // Do not hand a third-party session to a YouTube extractor on redirects
     // or embedded videos. Users can submit the direct YouTube link instead.
@@ -429,14 +504,16 @@ function buildDownloadArgs(job, outputTemplate, { includeClip = true } = {}) {
 
   if (job.mode === 'audio') {
     const audio = getAudioFormat(job.audioFormat);
+    if (mediaProxy()) base.push('-f', mediaFormat('bestaudio/best'));
     return [...base, '-x', '--audio-format', audio.value, '--audio-quality', '0', sourceUrl];
   }
 
   const video = getVideoFormat(job.quality);
-  return [...base, '-f', video.selector, '--merge-output-format', 'mp4', sourceUrl];
+  return [...base, '-f', mediaFormat(video.selector), '--merge-output-format', 'mp4', sourceUrl];
 }
 
 async function fetchMediaInfo(url, { candidates, run = runCommand } = {}) {
+  const hostname = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
   const isYouTube = isYouTubeUrl(url);
   const sessions = isYouTube
     ? [getConfiguredAuthenticationArgs(url)]
@@ -463,12 +540,12 @@ async function fetchMediaInfo(url, { candidates, run = runCommand } = {}) {
         }
         throw error;
       }
-      if (!isAuthenticationError(error)) throw error;
+      if (error.youtubeRestriction || restriction(error.message) || !isAuthenticationError(error)) throw error;
       lastAuthenticationError = error;
     }
   }
 
-  if (/(^|\.)tiktokv?\.com$/.test(new URL(url).hostname)) {
+  if (/(^|\.)tiktokv?\.com$/.test(hostname)) {
     throw new Error('TikTok verlangt eine gültige Anmeldung. Melde dich im Browser an und versuche es erneut.');
   }
   throw lastAuthenticationError ?? new Error('Keine gültige Sitzung für diese Plattform gefunden.');
@@ -509,6 +586,7 @@ async function runDownload(job) {
   const jobDirectory = path.join(DOWNLOAD_ROOT, job.id);
   await fs.mkdir(jobDirectory, { recursive: true });
   if (job.status === 'cancelled') return;
+  if (job.connectionLost) throw new GatewayUnavailable();
   if (job.live || job.liveClip) {
     const file = await runLiveJob(job, jobDirectory);
     if (job.status !== 'cancelled') await completeDownload(job, file);
@@ -526,7 +604,8 @@ async function runDownload(job) {
   } catch (error) {
     const canRetryLocally = job.clip
       && !job.youtube
-      && !useLocalTrim
+      && !useLocalTrim && !job.connectionLost
+      && !error.youtubeRestriction && !restriction(error.message) && !(error instanceof GatewayUnavailable)
       && /ffmpeg|section|range|fragment/i.test(error.message);
     if (!canRetryLocally || job.status === 'cancelled') throw error;
 
@@ -569,7 +648,7 @@ async function completeDownload(job, finalPath) {
   // Publish completion only after the restart metadata has reached disk.
   try {
     await saveCompletedJob(path.join(DOWNLOAD_ROOT, job.id), {
-      ...serializeJob({ ...job, ...completed }), filePath: finalPath
+      ...serializeJob({ ...job, ...completed }), thumbnail: job.thumbnail, filePath: finalPath
     });
   } catch {
     job.warning = 'Die Datei wurde gespeichert. Der Mediathek-Eintrag konnte nicht dauerhaft gespeichert werden.';
@@ -585,6 +664,7 @@ async function runLiveJob(job, directory) {
   if (job.live) {
     await captureLive(job, YTDLP_BIN, getYtDlpBaseArgs(job.sourceUrl), raw,
       job.youtube ? (reason) => youtube.pause(reason) : undefined);
+    if (job.connectionLost) job.warning = 'Die Verbindung wurde unterbrochen. Der empfangene Teil wurde gespeichert.';
     args.push('-i', raw, '-c:v', 'copy', ...liveAudioArgs());
   } else {
     const offset = job.dvr ? await downloadDvrClip(job, raw) : job.clip.start;
@@ -611,7 +691,7 @@ async function runLiveJob(job, directory) {
 
 function runYtDlpDownload(job, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(YTDLP_BIN, args, {
+    const child = spawnMedia(YTDLP_BIN, args, {
       stdio: ['ignore', 'pipe', 'pipe']
     });
     job.process = child;
@@ -671,7 +751,9 @@ function runYtDlpDownload(job, args) {
     });
     child.on('close', (code, signal) => {
       if (job.status === 'cancelled') return finish(() => resolve(''));
+      if (job.connectionLost) return finish(() => reject(new GatewayUnavailable()));
       if (code === 0) return finish(() => resolve(reportedFile));
+      if (code === 125) return finish(() => reject(new Error('Netzwerkschutz nicht verfügbar. Der Download wurde gesperrt.')));
       finish(() => reject(downloaderError(stderr, `Download beendet (${signal || code}).`)));
     });
   });
@@ -695,7 +777,10 @@ async function resolveDownloadedFile(reportedFile, jobDirectory) {
 
 function runFfmpegForJob(job, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    // These FFmpeg jobs only process local downloads. A nested playlist must
+    // not turn a local trim or an export into an independent network request.
+    const inputs = ['-protocol_whitelist', 'file,crypto,data', ...args];
+    const child = spawnMedia('ffmpeg', inputs, { stdio: ['ignore', 'ignore', 'pipe'] });
     job.process = child;
     job.status = 'processing';
     job.progress = 99.5;
@@ -765,6 +850,7 @@ function processQueue() {
   // A bounded export slot keeps clips usable even when both recorders are busy.
   while (!shuttingDown) {
     const index = queue.findIndex((job) => {
+      if (!job.clipInput && gateway.status().paused) return false;
       if (job.youtube && youtube.active.has('download')) return false;
       return job.liveClip ? !exportingClip : activeDownloads < MAX_CONCURRENT_DOWNLOADS;
     });
@@ -772,21 +858,27 @@ function processQueue() {
     const [job] = queue.splice(index, 1);
     if (job.liveClip) exportingClip = true;
     else activeDownloads += 1;
+    if (!job.clipInput) routeUsers++;
     if (job.live) job.status = 'starting';
     if (job.liveClip) job.status = 'downloading';
     // Re-check at execution time. A refusal must stop previously queued jobs too.
+    const download = async () => {
+      if (!job.clipInput) await gateway.requireConnection();
+      return runDownload(job);
+    };
     job.done = (job.youtube
-      ? youtube.run('download', () => runDownload(job), job.controller.signal)
-      : runDownload(job))
+      ? youtube.run('download', download, job.controller.signal)
+      : download())
       .catch((error) => {
         if (job.status !== 'cancelled') {
           job.status = 'error';
-          job.error = error.message;
+          job.error = job.connectionLost ? OFFLINE_MESSAGE : error.message;
           job.finishedAt = new Date().toISOString();
         }
       })
       .finally(async () => {
         job.process = null;
+        if (!job.clipInput) routeUsers--;
         if (job.liveClip || (job.live && job.status === 'complete')) {
           const dir = path.join(DOWNLOAD_ROOT, job.id);
           await fs.rm(path.join(dir, job.clipInput || 'recording.ts'), { force: true }).catch(() => {});
@@ -800,14 +892,173 @@ function processQueue() {
   }
 }
 
+async function routeDetails() {
+  const snapshot = routingSettings();
+  const { pinned, transferTarget, proxyPort, auth, connections, connectionId } = snapshot;
+  const [status, targets] = await Promise.all([
+    gateway.refresh(), listTransferTargets().catch(() => [])
+  ]);
+  if (snapshot !== routingSettings()) return routeDetails();
+  const target = targets.find(item => item.value === transferTarget);
+  const builtin = pinned && !transferTarget;
+  return { ...status, pinned, proxyPort, transferTarget, auth, ...loginOptions(), targets,
+    connections, connectionId, connectionName: connections.find(item => item.value === connectionId)?.label || '',
+    deviceName: builtin ? 'Galaxy A52' : target?.label || '', canSend: builtin || Boolean(target) };
+}
+
+app.get('/api/routing', localJson, async (_request, response) => {
+  response.set('Cache-Control', 'no-store').json(await routeDetails());
+});
+
+async function tailnetResponse(response, action) {
+  response.set('Cache-Control', 'private, no-store');
+  try {
+    const data = await action();
+    // No entity tag or conditional caching for account data or one-time keys.
+    response.type('application/json').end(JSON.stringify(data));
+  } catch (error) {
+    if (error instanceof TailscaleError) return response.status(error.status).json({ error: error.message });
+    response.status(503).json({ error: error instanceof GatewayUnavailable ? error.message
+      : 'Die Tailscale-API ist gerade nicht erreichbar.' });
+  }
+}
+
+app.get('/api/tailscale/account', localJson, (_request, response) =>
+  tailnetResponse(response, () => tailnet.account(withRoute)));
+
+app.post('/api/tailscale/enroll', localJson, (request, response) => {
+  if (request.body?.confirm !== true || request.get('origin') !== 'http://' + request.get('host')
+      || request.get('sec-fetch-site') !== 'same-origin') {
+    return response.status(403).json({ error: 'Bestätige die Geräteanmeldung im lokalen Dashboard.' });
+  }
+  return tailnetResponse(response, () => tailnet.enroll(withRoute));
+});
+
+app.get('/api/tailscale', localJson, async (_request, response) => {
+  const [connections, targets] = await Promise.all([listConnections(), listTransferTargets().catch(() => [])]);
+  if (routingSettings().pinned) {
+    const device = { value: 'galaxy', label: 'Galaxy A52' };
+    connections.unshift({ ...device, proxyPort: 17853, builtin: true, available: await checkPhone() });
+    targets.unshift(device);
+  }
+  response.set('Cache-Control', 'no-store').json({ connections, targets });
+});
+
+const unavailableExit = 'Die Tailscale-Verbindung ist nicht verfügbar. Prüfe den lokalen Dienst und die Exit Node.';
+async function verifyConnection(value) {
+  if (value === 'galaxy' && routingSettings().pinned) {
+    if (await checkPhone() && await checkTunnel(17853)) return { proxyPort: 17853 };
+  } else {
+    const profile = (await listConnections()).find(item => item.value === value);
+    if (profile && await checkTunnel(profile.proxyPort)) return profile;
+  }
+  throw new Error(unavailableExit);
+}
+
+let checking = false;
+let lastCheck = 0;
+app.post('/api/tailscale/check', localJson, async (request, response) => {
+  const { kind, value } = request.body || {};
+  if (checking) return response.status(409).json({ error: 'Es läuft bereits eine Verbindungsprüfung.' });
+  if (Date.now() - lastCheck < 1500) return response.status(429).json({ error: 'Bitte warte einen Moment bis zur nächsten Verbindungsprüfung.' });
+  checking = true;
+  lastCheck = Date.now();
+  try {
+    if (kind === 'connection') await verifyConnection(value);
+    else if (kind === 'target' && typeof value === 'string') {
+      const builtin = value === 'galaxy' && routingSettings().pinned;
+      if (builtin && !await checkPhone()) throw new Error();
+      await checkTransferTarget(builtin ? undefined : value);
+    } else return response.status(400).json({ error: 'Bitte wähle das Gerät erneut aus.' });
+    response.json({ ok: true });
+  } catch {
+    response.status(503).json({ error: kind === 'connection' ? unavailableExit : 'Die Verbindung zum gewählten Gerät konnte nicht bestätigt werden.' });
+  } finally { checking = false; }
+});
+
+let savingRoute = false;
+app.put('/api/routing', localJson, async (request, response) => {
+  if (savingRoute) return response.status(409).json({ error: 'Die Einstellungen werden gerade gespeichert.' });
+  savingRoute = true;
+  try {
+    const current = routingSettings();
+    const { mode, confirmDirect, confirmYouTube, connectionId, auth = current.auth,
+      proxyPort = current.proxyPort, transferTarget = current.transferTarget } = request.body || {};
+    const chosen = validateLogin(auth, confirmYouTube);
+    if (proxyPort !== null && !validPort(proxyPort)) throw new Error('Ungültiger Internetzugang oder Proxy-Port.');
+    if (mode === 'tailscale' && (!connectionId || connectionId === 'galaxy')) throw new Error(unavailableExit);
+    const connection = mode === 'tailscale' ? await verifyConnection(connectionId) : null;
+    if ((connection && connection.proxyPort !== proxyPort)
+        || (current.pinned && mode === 'galaxy' && proxyPort !== 17853)) {
+      throw new Error('Die Netzwerkeinstellungen sind ungültig.');
+    }
+    if (transferTarget !== current.transferTarget && transferTarget !== '') {
+      const targets = await listTransferTargets().catch(() => []);
+      if (!targets.some(item => item.value === transferTarget)) throw new Error('Das gewählte Tailscale-Gerät ist nicht verfügbar.');
+    }
+    if (hasExternalWork() || transfers.size || shuttingDown) {
+      return response.status(409).json({ error: 'Warte, bis die laufenden Analysen und Downloads abgeschlossen sind.' });
+    }
+    saveRoutingMode(mode, confirmDirect, { proxyPort, auth: chosen, transferTarget, connection });
+    if (transferTarget !== current.transferTarget) {
+      for (const job of jobs.values()) delete job.galaxyTransfer;
+    }
+    // Old extractors and signed playback URLs can be bound to the previous IP.
+    authSessions.clear();
+    preferredAuthenticationArgs = null;
+    tailnet.reset();
+    resetMediaConnections();
+    gateway.reset();
+    response.set('Cache-Control', 'no-store').json(await routeDetails());
+  } catch (error) {
+    if (error.code) return response.status(500).json({ error: 'Die Einstellung konnte nicht gespeichert werden. Die bisherige Verbindung bleibt aktiv.' });
+    response.status(400).json({ error: error.message });
+  } finally {
+    savingRoute = false;
+  }
+});
+
+app.post('/api/downloads/:id/galaxy', localJson, (request, response) => {
+  const job = jobs.get(request.params.id);
+  if (!job) return response.status(404).json({ error: 'Download nicht gefunden.' });
+  if (job.status !== 'complete' || job.mode !== 'video' || !job.filePath) {
+    return response.status(409).json({ error: 'Nur fertige Videos können gesendet werden.' });
+  }
+  if (job.galaxyTransfer?.status === 'sending' || shuttingDown) {
+    return response.status(409).json({ error: 'Die Übertragung läuft bereits oder Pull wird beendet.' });
+  }
+  if (job.galaxyTransfer?.status === 'sent' && request.body?.confirmResend !== true) {
+    return response.status(409).json({ error: 'Dieses Video wurde bereits gesendet. Bitte bestätige den erneuten Versand.' });
+  }
+  const { pinned, transferTarget } = routingSettings();
+  if (!pinned && !transferTarget) return response.status(409).json({ error: 'Wähle zuerst ein Tailscale-Gerät in den Einstellungen.' });
+  job.galaxyTransfer = { status: 'sending' };
+  const transfer = (pinned && !transferTarget ? checkPhone() : Promise.resolve(true)).then(ok => {
+    if (!ok) throw new Error('Das Galaxy A52 ist für die Übertragung gerade nicht erreichbar.');
+    return sendToGalaxy(job, transferTarget || undefined);
+  }).then(() => {
+    job.galaxyTransfer = { status: 'sent' };
+  }).catch(error => {
+    job.galaxyTransfer = { status: 'error', error: error.message };
+  }).finally(() => transfers.delete(transfer));
+  transfers.add(transfer);
+  response.status(202).json(serializeJob(job));
+});
+
+app.get('/api/ready', (request, response) => {
+  response.json({ ok: true });
+});
+
 app.get('/api/health', async (request, response) => {
   try {
-    const result = await runCommand(YTDLP_BIN, ['--version'], { timeoutMs: 5_000, maxOutput: 1024 });
-    response.json({ ok: true, version: result.stdout.trim(), capabilities });
+    const result = await runCommand(YTDLP_BIN, ['--ignore-config', '--version'], { timeoutMs: 30_000, maxOutput: 1024 });
+    response.json({ ok: true, version: result.stdout.trim(), capabilities, mediaProxyConfigured: Boolean(mediaProxy()) });
   } catch (error) {
     response.status(503).json({ ok: false, error: error.message });
   }
 });
+
+installYouTubeThumbnails(app, youtube, mediaFetch, withRoute);
 
 app.get('/api/youtube-status', (_request, response) => {
   response.set('Cache-Control', 'no-store').json(youtube.status());
@@ -852,7 +1103,7 @@ async function analyzeMedia(url, input) {
     authSession,
     title: data.title || 'Unbenanntes Video',
     uploader: data.uploader || data.channel || data.extractor_key || 'Unbekannte Quelle',
-    thumbnail: data.thumbnail || null,
+    thumbnail: browserThumbnail(data.thumbnail),
     duration: Number(data.duration) || null,
     durationLabel: formatDuration(data.duration),
     live,
@@ -870,12 +1121,16 @@ app.post('/api/info', async (request, response) => {
     const input = liveInputUrl(url);
     const controller = new AbortController();
     response.once('close', () => controller.abort());
-    const media = isYouTubeUrl(input)
-      ? await youtube.run('analysis', () => analyzeMedia(url, input), controller.signal)
-      : await analyzeMedia(url, input);
+    const media = await withRoute(() => isYouTubeUrl(input)
+      ? youtube.run('analysis', async () => {
+        await gateway.requireConnection();
+        return analyzeMedia(url, input);
+      }, controller.signal)
+      : analyzeMedia(url, input));
     response.json(media);
   } catch (error) {
     if (error instanceof YouTubePause) return sendPause(response, error);
+    if (error instanceof GatewayUnavailable) return response.status(503).json({ error: error.message });
     if (/not (?:currently )?live|livestream has ended|no live streams/i.test(error.message)) {
       return response.status(400).json({ error: 'Dieser Kanal ist gerade nicht live.' });
     }
@@ -905,9 +1160,11 @@ function liveRange(body, start, end) {
   return clip;
 }
 
-app.post('/api/downloads', (request, response) => {
+app.post('/api/downloads', async (request, response) => {
+  routeUsers++;
   try {
     const url = validateMediaUrl(request.body?.url);
+    await gateway.requireConnection();
     const mode = request.body?.mode === 'audio' ? 'audio' : 'video';
     const quality = String(request.body?.quality || 'best');
     const audioFormat = String(request.body?.audioFormat || 'mp3');
@@ -965,7 +1222,7 @@ app.post('/api/downloads', (request, response) => {
       controller: isYouTube ? new AbortController() : null,
       sourceUrl: session?.sourceUrl || url,
       title: String(request.body?.title || 'Neuer Download').slice(0, 300),
-      thumbnail: typeof request.body?.thumbnail === 'string' ? request.body.thumbnail.slice(0, 2048) : null,
+      thumbnail: sourceThumbnail(request.body?.thumbnail)?.slice(0, 2048) || null,
       mode,
       quality,
       audioFormat,
@@ -985,8 +1242,9 @@ app.post('/api/downloads', (request, response) => {
     response.status(202).json(job);
   } catch (error) {
     if (error instanceof YouTubePause) return sendPause(response, error);
+    if (error instanceof GatewayUnavailable) return response.status(503).json({ error: error.message });
     response.status(400).json({ error: error.message });
-  }
+  } finally { routeUsers--; }
 });
 
 app.post('/api/downloads/:id/clip', async (request, response) => {
@@ -1071,19 +1329,15 @@ app.delete('/api/downloads/:id', async (request, response) => {
   const job = jobs.get(request.params.id);
   if (!job) return response.status(404).json({ error: 'Download nicht gefunden.' });
 
+  if (job.galaxyTransfer?.status === 'sending') {
+    return response.status(409).json({ error: 'Warte bitte, bis die Übertragung abgeschlossen ist.' });
+  }
   job.status = 'cancelled';
   job.controller?.abort();
   const runningProcess = job.process;
   if (job.stopCapture) {
     job.stopCapture(true);
-  } else if (runningProcess && runningProcess.exitCode === null) {
-    runningProcess.kill('SIGTERM');
-    await Promise.race([
-      once(runningProcess, 'close'),
-      new Promise((resolve) => setTimeout(resolve, 2_000))
-    ]);
-    if (runningProcess.exitCode === null) runningProcess.kill('SIGKILL');
-  }
+  } else terminateMedia(runningProcess);
   const queueIndex = queue.findIndex((queued) => queued.id === job.id);
   if (queueIndex !== -1) queue.splice(queueIndex, 1);
   await job.done;
@@ -1121,6 +1375,7 @@ async function removeExpiredJobs() {
 
 await fs.mkdir(DOWNLOAD_ROOT, { recursive: true });
 for (const job of await loadCompletedJobs(DOWNLOAD_ROOT)) jobs.set(job.id, job);
+setInterval(() => void monitorNetwork(), 5_000).unref();
 setInterval(() => void removeExpiredJobs(), 60 * 60 * 1000).unref();
 
 const isMainModule = process.argv[1]
@@ -1129,6 +1384,7 @@ const isMainModule = process.argv[1]
 if (isMainModule) {
   const server = app.listen(PORT, '127.0.0.1', () => {
     console.log(`YT-DL Web läuft auf http://localhost:${server.address().port}`);
+    if (mediaProxy()) console.log('Externe Medienabrufe laufen über den lokalen HTTP-Proxy.');
   });
   const shutdown = async () => {
     if (shuttingDown) return;
@@ -1138,7 +1394,7 @@ if (isMainModule) {
     for (const job of recordings) {
       if (['starting', 'recording'].includes(job.status)) stopRecording(job);
     }
-    await Promise.allSettled(recordings.map((job) => job.done));
+    await Promise.allSettled([...recordings.map((job) => job.done), ...transfers]);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
@@ -1147,6 +1403,7 @@ if (isMainModule) {
 
 export {
   app,
+  gateway,
   youtube,
   buildDownloadArgs,
   fetchMediaInfo,

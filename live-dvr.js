@@ -1,5 +1,6 @@
 import { open } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { mediaFetch } from './media-fetch.js';
 import { restriction } from './youtube-guard.js';
 
 // YouTube's HLS media playlist contains timestamped, already aired segments.
@@ -71,7 +72,7 @@ export function parsePlaylist(text, releaseTimestamp) {
 
 async function requestMedia(url, userAgent, signal) {
   const timeout = AbortSignal.timeout(15_000);
-  const response = await fetch(url, {
+  const response = await mediaFetch(url, {
     headers: userAgent ? { 'User-Agent': userAgent } : {},
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout

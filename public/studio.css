@@ -72,7 +72,8 @@ html:has(#studio[open]) { overflow: hidden; }
 #studio #studio-stop { background: var(--red); color: #220910; }
 #studio-stop svg, #studio-play svg { fill: currentColor; stroke: none; }
 #studio :is(#studio-stop,#studio-save,#studio-export):hover:not(:disabled) { filter: brightness(1.1); }
-#studio-alert { padding: 12px; color: #ffabb2; border: 1px solid #71313f; border-radius: 6px; }
+#studio-alert, #studio-send-error { padding: 12px; margin-bottom: 12px; color: #ffabb2; border: 1px solid #71313f; border-radius: 6px; }
+#studio-galaxy button { height: 46px; }
 .studio-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(324px, 27vw, 385px); gap: 20px; align-items: start; }
 .studio-left, .studio-right { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 #studio-monitor, .studio-panel { border: 1px solid var(--stroke); border-radius: 15px; background: var(--surface); }
@@ -186,7 +187,9 @@ html:has(#studio[open]) { overflow: hidden; }
 #studio-count { color: #d5d4de; border-radius: 5px; background: #2d2c37; padding: 4px 8px; font: 600 12px var(--time); }
 #studio-exports { max-height: 235px; overflow-y: auto; }
 #studio-exports p { margin-bottom: 0; }
-.studio-clip { border-top: 1px solid var(--stroke); padding: 13px 0 0; margin-top: 14px; gap: 8px; }
+.studio-clip { border-top: 1px solid var(--stroke); padding: 13px 0 0; margin-top: 14px; gap: 8px; flex-wrap: wrap; justify-content: flex-start; }
+.studio-clip > div, .studio-clip > small { width: 100%; }
+.studio-clip > small[role=alert] { color: #ffabb2; }
 .studio-clip strong { font: 600 13px var(--time); }
 .studio-clip small { display: block; overflow-wrap: anywhere; color: var(--secondary); margin-top: 5px; line-height: 1.4; }
 #studio .studio-clip a { color: var(--accent); }
@@ -214,6 +217,9 @@ html:has(#studio[open]) { overflow: hidden; }
   #studio #studio-back { padding: 0 8px; gap: 4px; }
   .studio-heading { display: grid; grid-template-columns: minmax(0,1fr); margin: 13px 0; }
   .studio-recorder { justify-content: space-between; gap: 5px; flex-wrap: wrap; }
+  #studio[data-phase=complete] .studio-recorder { display: grid; grid-template-columns: auto 1fr; gap: 10px; }
+  #studio[data-phase=complete] .studio-clock { display: flex; align-items: center; gap: 10px; grid-column: 1/-1; }
+  #studio-galaxy button { height: 42px; }
   #studio #studio-cancel { margin-left: auto; font-size: 11px; padding: 0 6px; }
   .studio-clock { justify-items: start; }
   #studio-time { font-size: 20px; }

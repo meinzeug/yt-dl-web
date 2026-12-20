@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -61,6 +61,12 @@ before(async () => {
     '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'event',
     '-hls_flags', 'single_file+omit_endlist', path.join(directory, 'recording.m3u8')
   ]);
+  // The fake extractor never accesses the network. Test offline without
+  // depending on a real phone or changing the user's routing preference.
+  process.env.XDG_CONFIG_HOME = directory;
+  await mkdir(path.join(directory, 'yt-dl-web'));
+  await writeFile(path.join(directory, 'yt-dl-web', 'routing.json'),
+    JSON.stringify({ version: 1, mode: 'normal', confirmDirect: true }));
   process.env.YTDLP_BIN = executable;
   process.env.PULL_DOWNLOAD_ROOT = path.join(directory, 'downloads');
   delete process.env.YTDLP_COOKIES;

@@ -1,6 +1,11 @@
 import { api, channelFromUrl, clipWindow, escapeHtml, formatBytes, formatElapsed, formatEta,
   isActive, isYouTubeMedia, mediaKind, mediaUrl, parseClientTime, readLiveRange, statusLabel, thumbnailFor } from './media.js';
 import { createStudio } from './studio.js';
+import { createRouting, galaxyAction, galaxyError } from './galaxy.js';
+import { getLanguage, t, translatePage, serverMessage, clipLabel } from './i18n.js';
+import { initPreferences } from './preferences.js';
+
+translatePage();
 
 const byId = (id) => document.getElementById(id);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -8,6 +13,7 @@ const icon = (name) => `<svg aria-hidden="true"><use href="/icons.svg#${name}"/>
 const state = {
   intent: 'download', library: false, filter: 'all', preset: '30',
   analysis: null, request: 0, applied: 0, disconnected: false,
+  starting: false,
   media: null,
   mode: 'video',
   liveClip: false,
@@ -77,6 +83,25 @@ const elements = {
 };
 
 const studio = createStudio(state, refreshJobs, removeJob);
+const sending = new Set();
+const routing = createRouting(({ status, label, blocked, wasBlocked, changed, targetChanged }) => {
+  elements.serviceState.dataset.connection = status;
+  if (elements.serviceState.classList.contains('online') && elements.serviceLabel.textContent !== label) {
+    elements.serviceLabel.textContent = label;
+  }
+  elements.analyzeButton.disabled = blocked || Boolean(state.analysis);
+  elements.downloadButton.disabled = blocked || state.starting;
+  // Signed media URLs and the server's analysis session belong to one route.
+  if (changed && state.media) {
+    setIntent(state.intent, false);
+    byId('composer').hidden = state.library;
+    elements.formError.textContent = t('Der Internetzugang hat sich geändert. Bitte prüfe den Link erneut.');
+  }
+  if (wasBlocked !== blocked && state.media) showPreviewImage(state.media);
+  if (targetChanged || (wasBlocked !== blocked && state.jobs.some(isYouTubeMedia))) renderJobs();
+  if (targetChanged) studio.sync(state.jobs);
+});
+const preferencesUI = initPreferences(routing);
 
 const pauseBanner = byId('youtube-pause');
 const pauseChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('pull-youtube-pause') : null;
@@ -99,12 +124,12 @@ function showYouTubeStatus(status, share = true) {
     if (time.dateTime !== status.pausedUntil) {
       time.dateTime = status.pausedUntil;
       const anotherDay = date.toDateString() !== new Date().toDateString();
-      time.textContent = date.toLocaleString('de-DE', {
+      time.textContent = date.toLocaleString(getLanguage() === 'en' ? 'en-GB' : 'de-DE', {
         dateStyle: anotherDay ? 'short' : undefined, timeStyle: 'medium'
-      }) + ' Uhr';
+      }) + (getLanguage() === 'en' ? '' : ' Uhr');
       if (share) pauseChannel?.postMessage(status);
     }
-    const reason = status.reason || 'Andere Plattformen bleiben verfügbar.';
+    const reason = serverMessage(status.reason) || t('Andere Plattformen bleiben verfügbar.');
     if (byId('youtube-reason').textContent !== reason) byId('youtube-reason').textContent = reason;
     const tick = () => {
       const seconds = Math.ceil((until - Date.now()) / 1000);
@@ -114,7 +139,7 @@ function showYouTubeStatus(status, share = true) {
         // Only re-enable remote covers after the server confirms the pause has ended.
         return;
       }
-      byId('youtube-remaining').textContent = 'Noch ' + formatElapsed(seconds);
+      byId('youtube-remaining').textContent = t('Noch {time}', { time: formatElapsed(seconds) });
     };
     pauseTimer = setInterval(tick, 1000);
     tick();
@@ -156,7 +181,7 @@ function loadLocal(key, fallback) {
 
 function saveLocal(key, value) {
   try { localStorage.setItem('pull-' + key, JSON.stringify(value)); }
-  catch { showToast('Diese Änderung gilt nur bis zum Neuladen. Lokaler Speicher ist deaktiviert.', 'error'); }
+  catch { showToast(t('Diese Änderung gilt nur bis zum Neuladen. Lokaler Speicher ist deaktiviert.'), 'error'); }
 }
 
 function showToast(message, type = 'info') {
@@ -196,8 +221,8 @@ function updateLiveClipHint() {
   const available = end !== null && end > first;
   elements.liveClipPresets.hidden = byId('dvr-range').hidden = !available;
   elements.liveClipHint.textContent = available
-    ? `Rückschau bei Prüfung ab ${formatElapsed(first)} · jetzt ca. ${formatElapsed(end)}.`
-    : 'Die ersten Abschnitte werden noch bereitgestellt.';
+    ? t('Rückschau bei Prüfung ab {start} · jetzt ca. {end}.', { start: formatElapsed(first), end: formatElapsed(end) })
+    : t('Die ersten Abschnitte werden noch bereitgestellt.');
   // A preset follows the live edge. Dragging a handle or typing freezes both times.
   if (state.preset && available) {
     const range = clipWindow(first, end, state.preset);
@@ -253,14 +278,14 @@ function setLiveMode(mode) {
   elements.downloadButton.hidden = unavailable;
   byId('fallback-record').hidden = !unavailable;
   byId('download-error').textContent = '';
-  elements.formatHeading.textContent = clip ? 'Live-Clip erstellen' : 'Livestream aufnehmen';
-  elements.downloadLabel.textContent = clip ? 'Live-Clip erstellen' : 'Aufnahme starten';
+  elements.formatHeading.textContent = clip ? t('Live-Clip erstellen') : t('Livestream aufnehmen');
+  elements.downloadLabel.textContent = clip ? t('Live-Clip erstellen') : t('Aufnahme starten');
   elements.downloadButton.querySelector('use').setAttribute('href', '/icons.svg#' + (clip ? 'clip' : 'live'));
   clearInterval(state.liveTimer);
   elements.liveClipPresets.hidden = true;
   if (unavailable) {
     byId('clip-length').textContent = '';
-    elements.liveClipHint.textContent = 'Dieser Stream bietet keine Rückschau an. Starte eine Aufnahme, dann kannst du ab diesem Zeitpunkt im Studio Clips schneiden.';
+    elements.liveClipHint.textContent = t('Dieser Stream bietet keine Rückschau an. Starte eine Aufnahme, dann kannst du ab diesem Zeitpunkt im Studio Clips schneiden.');
   } else if (clip) {
     updateLiveClipHint();
     state.liveTimer = setInterval(updateLiveClipHint, 1000);
@@ -272,8 +297,8 @@ function setLimit(value, custom = '') {
   elements.recordingDuration.hidden = value !== 'custom';
   elements.recordingDuration.value = value === 'custom' ? custom : value;
   elements.recordingDuration.removeAttribute('aria-invalid');
-  byId('recording-hint').textContent = !value ? 'Läuft, bis du stoppst oder der Stream endet.'
-    : value === 'custom' ? 'Dauer in Sekunden, MM:SS oder HH:MM:SS.' : 'Die Aufnahme wird nach Ablauf automatisch gespeichert.';
+  byId('recording-hint').textContent = !value ? t('Läuft, bis du stoppst oder der Stream endet.')
+    : value === 'custom' ? t('Dauer in Sekunden, MM:SS oder HH:MM:SS.') : t('Die Aufnahme wird nach Ablauf automatisch gespeichert.');
 }
 
 function validateClipRange() {
@@ -283,11 +308,11 @@ function validateClipRange() {
   elements.clipEnd.classList.toggle('invalid', Number.isNaN(end));
 
   if (Number.isNaN(start) || Number.isNaN(end)) {
-    return { valid: false, message: 'Bitte verwende für den Ausschnitt MM:SS oder HH:MM:SS.' };
+    return { valid: false, message: t('Bitte verwende für den Ausschnitt MM:SS oder HH:MM:SS.') };
   }
   if (end !== null && end <= (start ?? 0)) {
     elements.clipEnd.classList.add('invalid');
-    return { valid: false, message: 'Die Endzeit muss nach der Startzeit liegen.' };
+    return { valid: false, message: t('Die Endzeit muss nach der Startzeit liegen.') };
   }
   return { valid: true };
 }
@@ -308,11 +333,11 @@ function clearClipTimes() {
 }
 
 function showPreviewImage(media) {
-  const thumbnail = thumbnailFor(media, state.blockYouTubeImages);
+  const thumbnail = thumbnailFor(media, state.blockYouTubeImages || routing.blocked);
   elements.previewImage.hidden = !thumbnail;
   if (thumbnail) elements.previewImage.src = thumbnail;
   else elements.previewImage.removeAttribute('src');
-  elements.previewImage.alt = thumbnail ? `Vorschaubild zu ${media.title}` : '';
+  elements.previewImage.alt = thumbnail ? t('Vorschaubild zu {title}', { title: media.title }) : '';
 }
 
 function showMedia(media) {
@@ -333,13 +358,13 @@ function showMedia(media) {
     setLimit(byId('default-time').value);
     setLiveMode(state.intent === 'clip' ? 'clip' : 'record');
   } else {
-    elements.formatHeading.textContent = 'Download einrichten';
+    elements.formatHeading.textContent = t('Download einrichten');
     elements.recordingOptions.hidden = elements.liveClipOptions.hidden = true;
     elements.downloadButton.hidden = false;
     elements.downloadButton.querySelector('use').setAttribute('href', '/icons.svg#download');
-    elements.downloadLabel.textContent = 'Download starten';
+    elements.downloadLabel.textContent = t('Download starten');
     setMode(/soundcloud/i.test(media.extractor) ? 'audio' : 'video');
-    if (state.intent !== 'download') byId('download-error').textContent = 'Dieser Link führt zu einem Video. Du kannst es hier herunterladen.';
+    if (state.intent !== 'download') byId('download-error').textContent = t('Dieser Link führt zu einem Video. Du kannst es hier herunterladen.');
   }
   elements.previewType.hidden = live;
   showPreviewImage(media);
@@ -352,8 +377,8 @@ function showMedia(media) {
   elements.removeSponsors.disabled = !isYouTube;
   elements.sponsorOption.classList.toggle('disabled', !isYouTube);
   elements.sponsorHelp.textContent = isYouTube
-    ? 'Sponsor, Eigenwerbung und Interaktionen entfernen'
-    : 'Nur bei YouTube verfügbar';
+    ? t('Sponsor, Eigenwerbung und Interaktionen entfernen')
+    : t('Nur bei YouTube verfügbar');
   if (!isYouTube) elements.removeSponsors.checked = false;
   clearClipTimes();
   syncFavorite();
@@ -374,8 +399,8 @@ function setIntent(intent, focus = true) {
   const live = intent === 'live';
   const clip = intent === 'clip';
   all('[data-intent]').forEach((b) => pressed(b, b.dataset.intent === intent));
-  byId('page-title').textContent = live ? 'Livestream aufnehmen' : clip ? 'Live-Clip erstellen' : 'Neuer Download';
-  elements.urlInput.placeholder = live ? 'Stream-Link oder @Kanalname' : clip ? 'YouTube-Link oder @Kanalname' : 'Video- oder Audiolink einfügen';
+  byId('page-title').textContent = live ? t('Livestream aufnehmen') : clip ? t('Live-Clip erstellen') : t('Neuer Download');
+  elements.urlInput.placeholder = live ? t('Stream-Link oder @Kanalname') : clip ? t('YouTube-Link oder @Kanalname') : t('Video- oder Audiolink einfügen');
   byId('sources').hidden = live || clip;
   byId('live-help').hidden = byId('network-picker').hidden = !live;
   byId('clip-help').hidden = !clip;
@@ -394,22 +419,22 @@ function updateInput() {
 }
 
 function setBusy(busy) {
-  elements.analyzeButton.disabled = busy;
+  elements.analyzeButton.disabled = busy || routing.blocked;
   elements.analyzeButton.classList.toggle('loading', busy);
-  elements.analyzeButton.querySelector('span').textContent = busy ? 'Prüfe Link …' : 'Analysieren';
+  elements.analyzeButton.querySelector('span').textContent = busy ? t('Prüfe Link …') : t('Analysieren');
   for (const input of elements.form.querySelectorAll('input,select,#paste-button,#clear-url')) input.disabled = busy;
 }
 
 function checkLimit(value, custom) {
   const duration = parseClientTime(value);
   if ((custom || duration !== null) && (!Number.isSafeInteger(duration) || duration <= 0)) {
-    throw new Error('Gib eine positive Aufnahmedauer in Sekunden, MM:SS oder HH:MM:SS ein.');
+    throw new Error(t('Gib eine positive Aufnahmedauer in Sekunden, MM:SS oder HH:MM:SS ein.'));
   }
 }
 
 async function analyze(event) {
   event.preventDefault();
-  if (state.analysis) return;
+  if (state.analysis || routing.blocked) return;
   const controller = new AbortController();
   state.analysis = controller;
   elements.formError.textContent = '';
@@ -420,7 +445,7 @@ async function analyze(event) {
     const media = await api('/api/info', { method: 'POST', body: JSON.stringify({ url }), signal: controller.signal });
     if (controller.signal.aborted) return;
     if (!media.capabilities?.liveRecording || typeof media.live !== 'boolean') {
-      throw new Error('Die laufende Serverversion unterstützt das neue Dashboard noch nicht. Bitte starte Pull neu.');
+      throw new Error(t('Die laufende Serverversion unterstützt das neue Dashboard noch nicht. Bitte starte Pull neu.'));
     }
     showMedia(media);
   } catch (error) {
@@ -478,7 +503,7 @@ async function startDownload() {
       removeSponsors: elements.removeSponsors.checked
     });
   }
-  elements.downloadButton.disabled = byId('edit-url').disabled = true;
+  state.starting = elements.downloadButton.disabled = byId('edit-url').disabled = true;
 
   try {
     const job = await api('/api/downloads', {
@@ -497,14 +522,15 @@ async function startDownload() {
     if (job.live) {
       studio.open(job);
     } else {
-      showToast(payload.liveClip ? 'Live-Ausschnitt wird erstellt.' : 'Download wurde zur Warteschlange hinzugefügt.');
+      showToast(payload.liveClip ? t('Live-Ausschnitt wird erstellt.') : t('Download wurde zur Warteschlange hinzugefügt.'));
       document.querySelector('#downloads-heading').scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   } catch (error) {
     byId('download-error').textContent = error.message;
     checkYouTubeError(error, payload);
   } finally {
-    elements.downloadButton.disabled = byId('edit-url').disabled = false;
+    state.starting = byId('edit-url').disabled = false;
+    elements.downloadButton.disabled = routing.blocked;
   }
 }
 
@@ -513,34 +539,35 @@ function actionButton(job) {
   const studioButton = job.live && job.status !== 'error'
     ? button('open-studio', 'live', 'Studio') : '';
   if (job.live && ['starting', 'recording'].includes(job.status)) {
-    return studioButton + button('stop-job', 'stop', 'Stoppen & speichern');
+    return studioButton + button('stop-job', 'stop', t('Stoppen & speichern'));
   }
   if (job.status === 'complete') {
-    return `${studioButton}<a class="item-button save-job" href="${job.downloadUrl}" download title="Datei speichern" aria-label="${escapeHtml(job.title)} speichern">${icon('download')}<span>Speichern</span></a>`;
+    const saveLabel = escapeHtml(t('{title} speichern', { title: job.title }));
+    return `${studioButton}${galaxyAction(job)}<a class="item-button save-job" href="${job.downloadUrl}" download title="${t('Datei speichern')}" aria-label="${saveLabel}">${icon('download')}<span>${t('Speichern')}</span></a>`;
   }
-  if (job.status === 'error') return button('retry-job', 'refresh', 'Erneut prüfen');
+  if (job.status === 'error') return button('retry-job', 'refresh', t('Erneut prüfen'));
   return studioButton;
 }
 
 function jobDetail(job) {
-  if (job.status === 'error') return job.error || 'Download fehlgeschlagen';
-  if (job.status === 'queued') return 'In der Warteschlange';
-  if (job.status === 'processing') return 'Datei wird vorbereitet';
+  if (job.status === 'error') return serverMessage(job.error) || t('Download fehlgeschlagen');
+  if (job.status === 'queued') return t('In der Warteschlange');
+  if (job.status === 'processing') return t('Datei wird vorbereitet');
   if (job.status === 'complete') return formatBytes(job.size);
-  if (job.liveClip) return job.size ? `${formatBytes(job.size)} geladen` : 'Ausschnitt wird geladen';
+  if (job.liveClip) return job.size ? t('{size} geladen', { size: formatBytes(job.size) }) : t('Ausschnitt wird geladen');
   if (job.status === 'downloading' && !job.progress) {
-    const downloaded = job.size ? `${formatBytes(job.size)} geladen` : 'Download läuft';
-    return job.clipLabel ? `${downloaded} · Ausschnitt wird erstellt` : downloaded;
+    const progress = job.size ? t('{size} geladen', { size: formatBytes(job.size) }) : t('Download läuft');
+    return job.clipLabel ? t('{progress} · Ausschnitt wird erstellt', { progress }) : progress;
   }
-  const speed = job.speed ? `${formatBytes(job.speed)}/s` : 'Starte…';
+  const speed = job.speed ? `${formatBytes(job.speed)}/s` : t('Starte…');
   return `${speed} · ${formatEta(job.eta)}`;
 }
 
 function jobProgress(job) {
   if (job.live) {
-    if (job.status === 'error') return escapeHtml(job.error || 'Aufnahme fehlgeschlagen');
-    if (job.status === 'queued') return 'Wartet auf einen freien Platz';
-    if (job.status === 'starting') return 'Warte auf den Stream…';
+    if (job.status === 'error') return escapeHtml(serverMessage(job.error) || t('Aufnahme fehlgeschlagen'));
+    if (job.status === 'queued') return t('Wartet auf einen freien Platz');
+    if (job.status === 'starting') return t('Warte auf den Stream…');
     return `<strong>${formatElapsed(job.elapsedSeconds)}</strong> · ${formatBytes(job.size)}`;
   }
   if (job.status === 'complete') return formatBytes(job.size);
@@ -548,8 +575,8 @@ function jobProgress(job) {
   const percent = Math.round(job.progress || 0);
   const indeterminate = ['downloading', 'processing'].includes(job.status) && percent === 0;
   return `
-    <div class="progress-label"><span title="${escapeHtml(job.error || '')}">${escapeHtml(jobDetail(job))}</span><strong>${indeterminate ? 'AKTIV' : `${percent}%`}</strong></div>
-    <progress class="progress-track" max="100" ${indeterminate ? '' : `value="${percent}"`} aria-label="${indeterminate ? 'Download läuft' : `${percent} Prozent`}"></progress>`;
+    <div class="progress-label"><span title="${escapeHtml(serverMessage(job.error) || '')}">${escapeHtml(jobDetail(job))}</span><strong>${indeterminate ? t('AKTIV') : `${percent}%`}</strong></div>
+    <progress class="progress-track" max="100" ${indeterminate ? '' : `value="${percent}"`} aria-label="${indeterminate ? t('Download läuft') : t('{percent} Prozent', { percent })}"></progress>`;
 }
 
 function changeFilter(value) {
@@ -567,7 +594,7 @@ function showLibrary(open) {
   document.querySelector('.shortcuts').hidden = document.querySelector('.filters').hidden = open;
   byId('new-download').hidden = document.querySelector('.library-tools').hidden = !open;
   document.querySelector('.dashboard').classList.toggle('library', open);
-  byId('downloads-heading').textContent = open ? 'Mediathek' : 'Downloads';
+  byId('downloads-heading').textContent = open ? t('Mediathek') : 'Downloads';
   renderJobs();
   window.scrollTo(0, 0);
 }
@@ -593,10 +620,10 @@ function renderJobs() {
   const jobs = visibleJobs();
   if (!jobs.length) {
     const filtered = state.library ? done > 0 : state.filter !== 'all';
-    const title = state.library ? (done ? 'Keine Treffer' : 'Deine Mediathek ist leer')
-      : ({ all: 'Noch keine Downloads', active: 'Keine aktiven Downloads', complete: 'Noch nichts fertig' })[state.filter];
-    const hint = filtered ? 'Versuche es mit einem anderen Filter.' : state.library
-      ? 'Deine fertigen Dateien erscheinen hier.' : 'Deine Downloads und Aufnahmen erscheinen hier.';
+    const title = state.library ? (done ? t('Keine Treffer') : t('Deine Mediathek ist leer'))
+      : ({ all: t('Noch keine Downloads'), active: t('Keine aktiven Downloads'), complete: t('Noch nichts fertig') })[state.filter];
+    const hint = filtered ? t('Versuche es mit einem anderen Filter.') : state.library
+      ? t('Deine fertigen Dateien erscheinen hier.') : t('Deine Downloads und Aufnahmen erscheinen hier.');
     elements.downloadList.innerHTML = `
       <div class="empty-state" id="empty-state">
         <img src="/inbox.svg" width="158" height="85" alt="">
@@ -605,10 +632,10 @@ function renderJobs() {
     return;
   }
   elements.downloadList.innerHTML = jobs.map((job) => {
-    const thumbnail = thumbnailFor(job, state.blockYouTubeImages);
+    const thumbnail = thumbnailFor(job, state.blockYouTubeImages || routing.blocked);
     const discard = job.live && isActive(job);
-    const removeLabel = discard ? 'Abbrechen' : isActive(job) ? 'Download abbrechen' : 'Eintrag und Datei löschen';
-    const type = { live: 'Aufnahme', clip: 'Clip', audio: 'Audio', video: 'Video' }[mediaKind(job)];
+    const removeLabel = discard ? t('Abbrechen') : isActive(job) ? t('Download abbrechen') : t('Eintrag und Datei löschen');
+    const type = { live: isActive(job) ? t('Livestream') : t('Aufnahme'), clip: 'Clip', audio: 'Audio', video: 'Video' }[mediaKind(job)];
     return `
       <article class="download-item" data-status="${job.status}" data-job="${job.id}">
         <div class="item-thumb">${icon(mediaKind(job))}${thumbnail
@@ -617,19 +644,49 @@ function renderJobs() {
           <h3 title="${escapeHtml(job.title)}">${escapeHtml(job.title)}</h3>
           <div class="item-meta">
             <span class="status-pill">${statusLabel(job.status)}</span>
-            <span>${type} · ${escapeHtml(job.formatLabel)}${job.clipLabel ? ` · ${escapeHtml(job.clipLabel)}` : ''}</span>
+            <span>${type} · ${escapeHtml(t(job.formatLabel))}${job.clipLabel ? ` · ${escapeHtml(clipLabel(job.clipLabel))}` : ''}</span>
           </div>
           <div class="item-progress">${jobProgress(job)}</div>
         </div>
         <div class="item-actions">
           ${actionButton(job)}
-          <button class="remove-job ${discard ? 'item-button cancel-job' : 'icon'}" type="button" data-id="${job.id}" title="${removeLabel}" aria-label="${removeLabel}">
-            ${discard ? 'Abbrechen' : icon(isActive(job) ? 'x' : 'trash')}
+          <button class="remove-job ${discard ? 'item-button cancel-job' : 'icon'}" type="button" data-id="${job.id}" title="${removeLabel}" aria-label="${removeLabel}" ${job.galaxyTransfer?.status === 'sending' ? 'disabled' : ''}>
+            ${discard ? t('Abbrechen') : icon(isActive(job) ? 'x' : 'trash')}
           </button>
         </div>
-        ${job.warning ? `<p class="job-warning">${escapeHtml(job.warning)}</p>` : ''}
+        ${job.warning ? `<p class="job-warning">${escapeHtml(serverMessage(job.warning))}</p>` : ''}
+        ${galaxyError(job) ? `<p class="job-warning" role="alert">${escapeHtml(galaxyError(job))}</p>` : ''}
       </article>`;
   }).join('');
+}
+
+async function sendToGalaxy(id) {
+  const job = state.jobs.find((item) => item.id === id);
+  if (!routing.status?.canSend || !job || job.status !== 'complete' || job.mode !== 'video' || sending.has(id) || job.galaxyTransfer?.status === 'sending') return;
+  const resend = job.galaxyTransfer?.status === 'sent';
+  if (resend && !window.confirm(t('„{title}“ wurde bereits gesendet. Noch einmal an {device} senden?',
+    { title: job.title, device: routing.status.deviceName }))) return;
+  sending.add(id);
+  job.galaxyTransfer = { status: 'sending' };
+  renderJobs();
+  studio.sync(state.jobs);
+  let transfer;
+  try {
+    const updated = await api(`/api/downloads/${id}/galaxy`, {
+      method: 'POST', body: JSON.stringify(resend ? { confirmResend: true } : {})
+    });
+    transfer = updated.galaxyTransfer;
+  } catch (error) {
+    transfer = { status: 'error', error: error.message };
+  } finally {
+    sending.delete(id);
+    state.applied = ++state.request;
+    const current = state.jobs.find((item) => item.id === id);
+    if (current) current.galaxyTransfer = transfer;
+    renderJobs();
+    studio.sync(state.jobs);
+    if (transfer?.status === 'sending') ensurePolling();
+  }
 }
 
 async function stopRecording(button) {
@@ -646,15 +703,15 @@ async function stopRecording(button) {
 async function removeJob(id) {
   const job = state.jobs.find((item) => item.id === id);
   if (!job) return;
-  if (job.live && isActive(job) && !window.confirm('Aufnahme abbrechen? Die bisherige Aufnahme wird verworfen. Bereits exportierte Clips bleiben erhalten.')) return;
-  if (job?.status === 'complete' && !window.confirm('Datei „' + job.title + '“ und den Eintrag löschen?')) return;
+  if (job.live && isActive(job) && !window.confirm(t('Aufnahme abbrechen? Die bisherige Aufnahme wird verworfen. Bereits exportierte Clips bleiben erhalten.'))) return;
+  if (job?.status === 'complete' && !window.confirm(t('Datei „{title}“ und den Eintrag löschen?', { title: job.title }))) return;
   try {
     await api(`/api/downloads/${id}`, { method: 'DELETE' });
     state.applied = ++state.request;
     state.jobs = state.jobs.filter((job) => job.id !== id);
     studio.sync(state.jobs);
     renderJobs();
-    showToast(job.live && isActive(job) ? 'Aufnahme verworfen.' : 'Eintrag wurde entfernt.');
+    showToast(job.live && isActive(job) ? t('Aufnahme verworfen.') : t('Eintrag wurde entfernt.'));
   } catch (error) {
     showToast(error.message, 'error');
     return error.message;
@@ -671,9 +728,13 @@ async function refreshJobs() {
       state.disconnected = false;
       checkHealth();
     }
+    for (const job of jobs) {
+      if (sending.has(job.id)) job.galaxyTransfer = { status: 'sending' };
+    }
     const sameRows = jobs.length === state.jobs.length && jobs.every((job, index) => {
       const previous = state.jobs[index];
-      return job.id === previous.id && job.status === previous.status && job.warning === previous.warning;
+      return job.id === previous.id && job.status === previous.status && job.warning === previous.warning
+        && job.galaxyTransfer?.status === previous.galaxyTransfer?.status && galaxyError(job) === galaxyError(previous);
     });
     if (!sameRows && jobs.some((job) => job.status === 'error' && isYouTubeMedia(job)
       && state.jobs.some((previous) => previous.id === job.id && previous.status !== 'error'))) {
@@ -692,7 +753,7 @@ async function refreshJobs() {
         if (job && isActive(job)) row.querySelector('.item-progress').innerHTML = jobProgress(job);
       }
     }
-    if (jobs.some(isActive)) ensurePolling();
+    if (jobs.some((job) => isActive(job) || job.galaxyTransfer?.status === 'sending')) ensurePolling();
     else if (state.polling) {
       clearInterval(state.polling);
       state.polling = null;
@@ -701,7 +762,7 @@ async function refreshJobs() {
     if (request <= state.applied) return;
     state.disconnected = true;
     elements.serviceState.className = 'offline';
-    elements.serviceLabel.textContent = 'Getrennt';
+    elements.serviceLabel.textContent = t('Getrennt');
     byId('server-warning').textContent = error.message;
     byId('server-warning').hidden = false;
     ensurePolling();
@@ -717,17 +778,17 @@ async function checkHealth() {
   try {
     const health = await api('/api/health');
     if (!health.capabilities?.liveRecording || !health.capabilities?.persistentLibrary) {
-      throw new Error('Veraltete Serverversion. Beende zuerst laufende Downloads und starte Pull neu, um Aufnahmen sicher zu speichern.');
+      throw new Error(t('Veraltete Serverversion. Beende zuerst laufende Downloads und starte Pull neu, um Aufnahmen sicher zu speichern.'));
     }
     byId('server-warning').hidden = true;
     elements.serviceState.className = 'online';
-    elements.serviceLabel.textContent = 'System bereit';
+    elements.serviceLabel.textContent = byId('routing-label').textContent;
     byId('version').textContent = health.version;
   } catch (error) {
     byId('server-warning').textContent = error.message;
     byId('server-warning').hidden = false;
     elements.serviceState.className = 'offline';
-    elements.serviceLabel.textContent = 'Nicht bereit';
+    elements.serviceLabel.textContent = t('Nicht bereit');
     showToast(error.message, 'error');
   } finally { elements.serviceState.disabled = false; }
 }
@@ -742,16 +803,16 @@ function syncFavorite() {
   if (!channel) return;
   const active = favorites.some((item) => item.url === channel.url);
   pressed(button, active);
-  button.querySelector('span').textContent = active ? 'Kanal gemerkt' : 'Kanal merken';
+  button.querySelector('span').textContent = active ? t('Kanal gemerkt') : t('Kanal merken');
 }
 
 function renderFavorites() {
   byId('channels').innerHTML = favorites.map(({ name, platform }, i) => `
     <div class="favorite-row">
-      <button class="shortcut" data-favorite="${i}" title="Livestream prüfen">
+      <button class="shortcut" data-favorite="${i}" title="${t('Livestream prüfen')}">
         <span class="platform">${icon(platform)}</span><b>${escapeHtml(name)}</b>
       </button>
-      <button class="icon" data-forget="${i}" aria-label="${escapeHtml(name)} entfernen" title="Aus Favoriten entfernen">${icon('x')}</button>
+      <button class="icon" data-forget="${i}" aria-label="${escapeHtml(t('{name} entfernen', { name }))}" title="${t('Aus Favoriten entfernen')}">${icon('x')}</button>
     </div>`).join('');
   document.querySelector('.save-hint').hidden = favorites.length > 0;
   syncFavorite();
@@ -786,23 +847,30 @@ function initSettings() {
   }
 }
 
-byId('settings-form').addEventListener('submit', () => {
+byId('settings-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!await preferencesUI.save()) return;
   saveLocal('defaults', { quality: byId('default-quality').value, audio: byId('default-audio').value, time: byId('default-time').value });
-  for (const select of byId('settings-form').querySelectorAll('select')) {
+  for (const select of byId('settings-form').querySelectorAll('.defaults select')) {
     for (const option of select.options) option.defaultSelected = option.selected;
   }
+  byId('settings').close();
+  preferencesUI.applyLanguage();
 });
 byId('favorite-form').addEventListener('submit', (event) => {
   try {
     const channel = channelFromUrl(mediaUrl(byId('favorite-url').value, byId('favorite-platform').value, true));
-    if (!channel) throw new Error('Gib einen YouTube-Kanal oder ein TikTok-Profil ein.');
+    if (!channel) throw new Error(t('Gib einen YouTube-Kanal oder ein TikTok-Profil ein.'));
     saveFavorite(channel);
   } catch (error) {
     event.preventDefault();
     byId('favorite-error').textContent = error.message;
   }
 });
-all('[data-dialog]').forEach((button) => button.onclick = () => byId(button.dataset.dialog).showModal());
+all('[data-dialog]').forEach((button) => button.onclick = () => {
+  if (button.dataset.dialog === 'settings') preferencesUI.open();
+  byId(button.dataset.dialog).showModal();
+});
 all('.modal').forEach((dialog) => {
   dialog.querySelector('[data-close]').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
@@ -828,7 +896,7 @@ all('.filters button').forEach((b) => b.onclick = () => changeFilter(b.dataset.s
 all('[data-intent]').forEach((b) => b.onclick = () => setIntent(b.dataset.intent));
 byId('edit-url').onclick = () => { setIntent(state.intent); elements.urlInput.select(); };
 byId('network').onchange = () => { updateInput(); elements.urlInput.focus(); };
-elements.serviceState.onclick = () => { checkHealth(); refreshYouTubeStatus(); };
+elements.serviceState.onclick = () => { checkHealth(); routing.refresh(); refreshYouTubeStatus(); };
 elements.urlInput.oninput = updateInput;
 byId('clear-url').onclick = () => { elements.urlInput.value = ''; updateInput(); elements.urlInput.focus(); };
 byId('fallback-record').onclick = () => setLiveMode('record');
@@ -852,7 +920,7 @@ elements.pasteButton.addEventListener('click', async () => {
     updateInput();
     elements.urlInput.focus();
   } catch {
-    showToast('Zwischenablage konnte nicht gelesen werden.', 'error');
+    showToast(t('Zwischenablage konnte nicht gelesen werden.'), 'error');
   }
 });
 elements.modeButtons.forEach((button) => button.addEventListener('click', () => setMode(button.dataset.mode)));
@@ -872,6 +940,10 @@ elements.embedSubtitles.addEventListener('change', () => {
   elements.subtitleLanguageWrap.hidden = state.mode !== 'video' || !elements.embedSubtitles.checked;
 });
 elements.downloadButton.addEventListener('click', startDownload);
+document.addEventListener('click', (event) => {
+  const send = event.target.closest('[data-send-id]');
+  if (send) sendToGalaxy(send.dataset.sendId);
+});
 elements.downloadList.addEventListener('click', (event) => {
   const retry = event.target.closest('.retry-job');
   if (retry) {
@@ -898,7 +970,9 @@ setIntent('download', false);
 setMode('video');
 refreshYouTubeStatus();
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !state.polling) refreshJobs();
   if (!document.hidden && !statusTimer) refreshYouTubeStatus();
 });
 checkHealth();
+routing.refresh();
 refreshJobs();

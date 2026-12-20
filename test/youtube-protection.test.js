@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -39,6 +39,9 @@ const short = 'https://youtu.be/QWERTY98765';
 async function fixture(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'pull-guard-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(path.join(dir, '.config/yt-dl-web'), { recursive: true });
+  await writeFile(path.join(dir, '.config/yt-dl-web/routing.json'),
+    JSON.stringify({ version: 1, mode: 'normal', confirmDirect: true }));
   const bin = path.join(dir, 'fake.cjs');
   await writeFile(bin, fakeDownloader, { mode: 0o700 });
   const calls = async () => (await readFile(path.join(dir, 'calls'), 'utf8')).trim().split('\n');

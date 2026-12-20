@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { isYouTubeUrl, restriction, YouTubeGuard, YouTubePause } from '../youtube-guard.js';
+import { loadLocalMediaProxy } from '../media-proxy.js';
 import { readPlaylist } from '../live-dvr.js';
 import { isYouTubeMedia, thumbnailFor } from '../public/media.js';
 
@@ -27,8 +28,8 @@ test('erkennt nur echte YouTube-Ziele, auch mobil, Live, Kurzlink und Embed', ()
   const cover = { thumbnail: 'https://i.ytimg.com/vi/test/hqdefault.jpg' };
   assert.ok(isYouTubeMedia(cover));
   assert.equal(thumbnailFor(cover, true), null);
-  assert.equal(thumbnailFor(cover, false), cover.thumbnail);
-  assert.equal(thumbnailFor({thumbnail: 'https://example.org/i.jpg'}, true), 'https://example.org/i.jpg');
+  assert.equal(thumbnailFor(cover, false), null);
+  assert.equal(thumbnailFor({thumbnail: 'https://example.org/i.jpg'}, true), null);
 });
 
 test('zwei Instanzen teilen Mindestabstand, gleitendes Stundenbudget und Ablauf', async (t) => {
@@ -102,6 +103,8 @@ test('parallele Analysen werden zurückgewiesen, Abbruch verbraucht keinen zusä
 test('HTTP 429 aus einer Live-Playlist bleibt trotz neutraler Fehlermeldung erkennbar', async (t) => {
   const { make } = await fixture(t);
   const guard = make();
+  process.env.DOWNLOAD_PROXY = 'http://127.0.0.1:17853';
+  loadLocalMediaProxy();
   t.mock.method(globalThis, 'fetch', async () => new Response('zu oft', { status: 429 }));
   await assert.rejects(guard.run('analysis', () => readPlaylist({ url: 'https://example.invalid/signed' })), YouTubePause);
   assert.match(guard.status().reason, /zu viele/);

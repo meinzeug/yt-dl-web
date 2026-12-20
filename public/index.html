@@ -10,6 +10,7 @@
     <link rel="preload" href="/fonts/inter-latin-variable.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/styles.css">
     <link rel="stylesheet" href="/studio.css">
+    <link rel="stylesheet" href="/preferences.css">
     <script src="/vendor/hls.js" defer></script>
     <script type="module" src="/app.js"></script>
   </head>
@@ -25,8 +26,8 @@
           <button type="button" id="library"><svg aria-hidden="true"><use href="/icons.svg#library"/></svg>Mediathek</button>
         </nav>
         <div class="header-actions">
-          <button type="button" id="service-state" title="Systemstatus aktualisieren">
-            <span class="state-dot"></span><span id="service-label">Prüfe System …</span>
+          <button type="button" id="service-state" title="Verbindung und Systemstatus aktualisieren">
+            <span class="state-dot"></span><span id="service-label" role="status">Verbindung wird geprüft</span>
           </button>
           <button type="button" class="icon" data-dialog="help" aria-label="Hilfe" title="Hilfe"><svg aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
           <button type="button" class="icon" data-dialog="settings" aria-label="Einstellungen" title="Einstellungen"><svg aria-hidden="true"><use href="/icons.svg#gear"/></svg></button>
@@ -36,6 +37,15 @@
 
     <main class="container">
       <p class="server-warning" id="server-warning" role="alert" hidden></p>
+      <div class="youtube-pause" id="vpn-pause" role="status" hidden>
+        <svg aria-hidden="true"><use href="/icons.svg#phone"/></svg>
+        <div>
+          <strong id="vpn-reason">Galaxy A52 nicht erreichbar</strong>
+          <p id="vpn-note">Downloads wegen fehlender VPN-Verbindung pausiert. Die Mediathek bleibt verfügbar.</p>
+        </div>
+        <button type="button" class="text-button" id="check-routing">Erneut prüfen</button>
+        <button type="button" class="text-button" id="setup-routing" data-dialog="settings" hidden>Internetzugang einrichten</button>
+      </div>
       <div class="youtube-pause" id="youtube-pause" hidden>
         <svg aria-hidden="true"><use href="/icons.svg#clock"/></svg>
         <div role="status" aria-atomic="true">
@@ -289,17 +299,215 @@
     </footer>
 
     <dialog id="settings" class="modal" aria-labelledby="settings-heading">
-      <form method="dialog" id="settings-form">
-        <div class="row-title"><h2 id="settings-heading">Einstellungen</h2><button class="icon" type="button" data-close aria-label="Schließen"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button></div>
-        <p>Voreinstellungen für neue Downloads und Aufnahmen in diesem Browser.</p>
-        <label>Videoqualität<select id="default-quality"></select></label>
-        <label>Audioformat<select id="default-audio"></select></label>
-        <label>Aufnahmedauer<select id="default-time">
-          <option value="">Ohne Limit</option><option value="15:00">15 Min.</option>
-          <option value="30:00">30 Min.</option><option value="01:00:00">1 Stunde</option>
-        </select></label>
-        <button type="submit" class="primary">Speichern</button>
+      <form method="dialog" id="settings-form" novalidate>
+        <div class="preferences-head">
+          <h2 id="settings-heading" tabindex="-1" autofocus data-en="Settings">Einstellungen</h2>
+          <label class="language-picker">
+            <span class="sr-only" data-en="Language">Sprache</span>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+            <select id="settings-language"><option value="de" lang="de">Deutsch</option><option value="en" lang="en">English</option></select>
+            <svg aria-hidden="true"><use href="/icons.svg#chevron"/></svg>
+          </label>
+          <button class="icon" type="button" data-close aria-label="Schließen"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+        </div>
+        <div class="preferences-tabs" role="tablist" aria-labelledby="settings-heading">
+          <button type="button" role="tab" id="tab-connection" aria-controls="panel-connection" aria-selected="true"><svg aria-hidden="true"><use href="/icons.svg#live"/></svg><span data-en="Connection">Verbindung</span></button>
+          <button type="button" role="tab" id="tab-auth" aria-controls="panel-auth" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="M11.5 11.5 20 3l2 2m-5 1 2.5 2.5"/></svg><span data-en="Sign-in">Anmeldung</span></button>
+          <button type="button" role="tab" id="tab-downloads" aria-controls="panel-downloads" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="/icons.svg#download"/></svg>Downloads</button>
+        </div>
+        <div class="preferences-content">
+          <div id="panel-connection" role="tabpanel" aria-labelledby="tab-connection">
+            <div class="row-title">
+              <h3 id="routing-heading" data-en="Internet access">Internetzugang</h3>
+              <span id="routing-state" role="status"><span class="state-dot"></span><span id="routing-label" data-en="Checking connection">Verbindung wird geprüft</span></span>
+            </div>
+            <p id="routing-hint" data-en="Applies to all external requests on this server and persists after restarting Pull.">Gilt für alle externen Anfragen auf diesem Server und bleibt nach einem Neustart erhalten.</p>
+            <fieldset id="routing-modes" aria-labelledby="routing-heading" disabled>
+              <label id="pinned-choice" hidden>
+                <svg aria-hidden="true"><use href="/icons.svg#phone"/></svg>
+                <strong id="pinned-name">Galaxy A52</strong>
+                <input type="radio" name="routing" value="galaxy">
+                <small data-en="Via Tailscale. If the connection drops, Pull pauses downloads.">Über Tailscale. Bei einem Ausfall pausiert Pull die Downloads.</small>
+              </label>
+              <label id="proxy-choice">
+                <svg aria-hidden="true"><use href="/icons.svg#link"/></svg>
+                <strong data-en="Local proxy">Lokaler Proxy</strong>
+                <input type="radio" name="routing" value="proxy">
+                <small data-en="Use your own HTTP proxy. Pull blocks downloads if the proxy goes offline.">Eigener HTTP-Proxy. Bei einem Ausfall sperrt Pull neue Downloads.</small>
+              </label>
+              <label id="tailscale-choice" hidden>
+                <svg aria-hidden="true"><use href="/icons.svg#live"/></svg>
+                <strong>Tailscale</strong>
+                <input type="radio" name="routing" value="tailscale">
+                <small data-en="Connect through one of your saved exit nodes.">Eine deiner gespeicherten Exit Nodes verwenden.</small>
+              </label>
+              <label id="normal-choice">
+                <svg aria-hidden="true"><use href="/icons.svg#server"/></svg>
+                <strong data-en="Direct">Normal</strong>
+                <input type="radio" name="routing" value="normal">
+                <small id="normal-hint" data-en="Without a proxy. External services see this server’s public IP address.">Ohne Proxy. Externe Dienste sehen die öffentliche IP dieses Servers.</small>
+              </label>
+            </fieldset>
+            <label id="connection-picker" hidden>
+              <span data-en="Tailscale connection">Tailscale-Verbindung</span>
+              <select id="connection-id"></select>
+            </label>
+            <label id="direct-consent" hidden>
+              <input id="confirm-direct" type="checkbox">
+              <span data-en="I allow Pull to connect directly using this server’s public IP address.">Ich erlaube Pull, direkt über die öffentliche IP dieses Servers zuzugreifen.</span>
+            </label>
+            <div id="port-field" hidden>
+              <label for="proxy-port" data-en="HTTP proxy on this server">HTTP-Proxy auf diesem Server</label>
+              <div><span>http://127.0.0.1:</span><input id="proxy-port" aria-label="Port" type="text" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="8080"></div>
+            </div>
+            <div class="preferences-group">
+              <div class="row-title">
+                <h3 data-en="Send videos with Taildrop">Videos per Taildrop senden</h3>
+                <button type="button" class="quiet" id="add-tailscale" disabled><svg aria-hidden="true"><use href="/icons.svg#plus"/></svg><span data-en="Add Tailscale">Tailscale hinzufügen</span></button>
+              </div>
+              <p id="target-hint"></p>
+              <label id="target-picker" hidden>
+                <span class="sr-only" data-en="Receiving device">Empfängergerät</span>
+                <select id="transfer-target" aria-describedby="target-hint"></select>
+              </label>
+            </div>
+          </div>
+          <div id="panel-auth" role="tabpanel" aria-labelledby="tab-auth" hidden>
+            <h3 data-en="Sign-in sources">Anmeldequellen</h3>
+            <p data-en="Choose which session Pull may use for each service. Only profiles on the computer running Pull are available.">Wähle für jeden Dienst, welche Sitzung Pull verwenden darf. Verfügbar sind Profile auf dem Rechner, auf dem Pull läuft.</p>
+            <div class="auth-fields">
+              <label>YouTube<select id="auth-youtube" disabled></select></label>
+              <label><span data-en="Other platforms">Andere Plattformen</span><select id="auth-other" disabled></select></label>
+            </div>
+            <label id="profile-consent" hidden>
+              <input id="confirm-youtube" type="checkbox">
+              <span data-en="I allow Pull to use cookies from this browser profile for YouTube.">Ich erlaube Pull, die Cookies dieses Browserprofils für YouTube zu verwenden.</span>
+            </label>
+            <div class="preferences-group">
+              <h3 data-en="Cookie files">Cookie-Dateien</h3>
+              <p data-en="To use a file, place it in the Pull project folder and reopen Settings. Use the Netscape cookie format and keep these files private.">Lege die Datei im Netscape-Format im Pull-Projektordner ab und öffne die Einstellungen erneut. Halte diese Dateien privat.</p>
+              <div class="cookie-source"><code>youtube-cookies.txt</code><span id="cookie-youtube"></span></div>
+              <div class="cookie-source"><code>cookies.txt</code><span id="cookie-other"></span></div>
+            </div>
+          </div>
+          <div id="panel-downloads" role="tabpanel" aria-labelledby="tab-downloads" hidden>
+            <h3 data-en="Downloads and recordings">Downloads und Aufnahmen</h3>
+            <p data-en="These defaults apply to new jobs in this browser. You can adjust them after analyzing a link.">Diese Vorgaben gelten für neue Aufträge in diesem Browser. Nach der Linkprüfung kannst du sie einzeln anpassen.</p>
+            <div class="defaults">
+              <label><span data-en="Video quality">Videoqualität</span><select id="default-quality"></select></label>
+              <label><span data-en="Audio format">Audioformat</span><select id="default-audio"></select></label>
+              <label><span data-en="Recording duration">Aufnahmedauer</span><select id="default-time">
+                <option value="" data-en="No limit">Ohne Limit</option><option value="15:00" data-en="15 min">15 Min.</option>
+                <option value="30:00" data-en="30 min">30 Min.</option><option value="01:00:00" data-en="1 hour">1 Stunde</option>
+              </select></label>
+            </div>
+          </div>
+        </div>
+        <div class="preferences-footer">
+          <p class="form-error" id="settings-error" role="alert"></p>
+          <span id="language-hint" data-en="Saving will reload the dashboard in German." hidden>Beim Speichern wird das Dashboard auf Englisch neu geladen.</span>
+          <span id="pending-wizard" role="status" hidden data-en="Save your settings to apply the selection.">Speichere die Einstellungen, um die Auswahl zu aktivieren.</span>
+          <button type="submit" class="primary" data-en="Save settings">Einstellungen speichern</button>
+        </div>
       </form>
+      <div id="tailscale-wizard" hidden>
+        <div class="preferences-head">
+          <h2 id="wizard-heading" tabindex="-1" data-en="Add Tailscale">Tailscale hinzufügen</h2>
+          <button class="icon" type="button" id="wizard-close" aria-label="Schließen"><svg aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+        </div>
+        <div class="wizard-progress"><span id="wizard-count"></span><i></i><i></i><i></i><i></i></div>
+        <div class="preferences-content" id="wizard-content">
+          <h3 id="wizard-title" tabindex="-1" aria-live="polite"></h3>
+          <div id="wizard-purpose">
+            <p data-en="Choose how to use Tailscale. You can set up both options separately.">Wähle, wie du Tailscale nutzen möchtest. Beide Funktionen lassen sich getrennt einrichten.</p>
+            <fieldset aria-labelledby="wizard-title">
+              <label>
+                <svg aria-hidden="true"><use href="/icons.svg#phone"/></svg>
+                <strong data-en="Receive videos">Videos empfangen</strong>
+                <input id="wizard-target" type="radio" name="purpose" value="target" checked>
+                <small data-en="Send finished videos to a phone or another computer with Taildrop.">Fertige Videos per Taildrop an ein Handy oder einen anderen Rechner senden.</small>
+              </label>
+              <label>
+                <svg aria-hidden="true"><use href="/icons.svg#live"/></svg>
+                <strong data-en="Route downloads">Downloads umleiten</strong>
+                <input id="wizard-connection" type="radio" name="purpose" value="connection">
+                <small data-en="Use an existing Tailscale gateway on this server with its own local HTTP proxy.">Einen vorhandenen Tailscale-Zugang mit eigenem lokalen HTTP-Proxy auf diesem Server nutzen.</small>
+              </label>
+            </fieldset>
+          </div>
+          <div id="wizard-setup" hidden>
+            <section id="tailnet-account" aria-labelledby="tailnet-heading">
+              <div class="row-title">
+                <strong id="tailnet-heading" data-en="Devices in your tailnet">Geräte im Tailnet</strong>
+                <button type="button" class="text-button" id="tailnet-refresh"><svg aria-hidden="true"><use href="/icons.svg#refresh"/></svg><span data-en="Refresh">Aktualisieren</span></button>
+              </div>
+              <p id="tailnet-state" role="status"></p>
+              <ul id="tailnet-devices"></ul>
+              <p id="tailnet-guide"></p>
+              <details id="enroll-panel" hidden>
+                <summary data-en="Register a new device with a one-time key">Neues Gerät mit Einmalschlüssel anmelden</summary>
+                <p data-en="Anyone with this key can register one device under your account. The device remains registered after the key expires. An administrator may need to approve it.">Wer den Schlüssel hat, kann ein Gerät unter deinem Konto anmelden. Das Gerät bleibt nach Ablauf des Schlüssels registriert. Eventuell ist eine Freigabe durch den Administrator nötig.</p>
+                <div id="enroll-request">
+                  <label><input id="enroll-consent" type="checkbox" autocomplete="off"><span data-en="I want to register my own new device and will keep the key private.">Ich möchte mein eigenes neues Gerät anmelden und halte den Schlüssel geheim.</span></label>
+                  <button type="button" id="enroll-create" class="quiet" disabled data-en="Create one-time key">Einmalschlüssel erstellen</button>
+                </div>
+                <div id="enroll-available" hidden>
+                  <div class="row-title">
+                    <strong id="enroll-expiry"></strong>
+                    <button type="button" id="enroll-copy" class="quiet" data-en="Copy key">Schlüssel kopieren</button>
+                    <button type="button" id="enroll-clear" class="text-button" data-en="Forget key">Schlüssel verwerfen</button>
+                  </div>
+                  <p data-en="On Android or iOS, open Tailscale on your new device. On the sign-in screen, choose ⋯ → Use an auth key and paste the key.">Öffne Tailscale auf dem neuen Android- oder iOS-Gerät. Wähle im Anmeldebildschirm „⋯ → Use an auth key“ und füge den Schlüssel ein.</p>
+                  <details id="enroll-bash">
+                    <summary data-en="Sign in on a new Linux device">Anmeldung auf einem neuen Linux-Gerät</summary>
+                    <p data-en="Run this command in Bash on the new device only. Paste the key at the hidden prompt and press Enter.">Führe den Befehl nur auf dem neuen Gerät in Bash aus. Füge den Schlüssel erst bei der verdeckten Eingabe ein und drücke die Eingabetaste.</p>
+                    <code>(set +x; read -rs -p 'Auth key: ' key &amp;&amp; printf '%s' "$key" | tailscale login --auth-key=file:/dev/stdin)</code>
+                  </details>
+                  <p data-en="Clear your clipboard after use, then refresh the device list. Leaving this step removes the key from Pull. Unused keys remain valid until expiry or revocation in Tailscale.">Leere danach die Zwischenablage und aktualisiere die Geräteliste. Wenn du diesen Schritt verlässt, vergisst Pull den Schlüssel. Unbenutzte Schlüssel gelten bis zum Ablauf oder Widerruf in Tailscale.</p>
+                </div>
+                <p id="enroll-message" role="status"></p>
+              </details>
+            </section>
+            <ol id="target-steps">
+              <li><strong data-en="Sign in to Tailscale">Bei Tailscale anmelden</strong><p data-en="Open Tailscale on the receiving device. Sign in with the same account as the Pull server.">Öffne Tailscale auf dem Empfangsgerät. Melde dich mit demselben Konto wie auf dem Pull-Server an.</p></li>
+              <li><strong data-en="Enable Taildrop">Taildrop freigeben</strong><p data-en="In the Tailscale admin console, enable Send Files under General. Both devices must belong to you and have no tags.">Aktiviere in der Tailscale-Verwaltung unter „General“ die Option „Send Files“. Beide Geräte müssen dir gehören und dürfen keine Tags haben.</p></li>
+              <li><strong data-en="Connect both devices">Beide Geräte verbinden</strong><p data-en="Keep both devices connected to Tailscale. Pull searches the local Tailscale service for eligible receivers.">Lass Tailscale auf beiden Geräten verbunden. Pull fragt beim lokalen Tailscale-Dienst nach verfügbaren Empfängern.</p></li>
+            </ol>
+            <ol id="connection-steps" hidden>
+              <li><strong data-en="Sign in on the exit device">Am Ausgangsgerät anmelden</strong><p data-en="Open Tailscale on the device you want to use, sign in and enable Run as exit node.">Öffne Tailscale auf dem gewünschten Gerät, melde dich an und aktiviere „Run as exit node“.</p></li>
+              <li><strong data-en="Approve the exit node">Exit Node freigeben</strong><p data-en="In the admin console, open Machines, select the device, then select Edit route settings and Use as exit node.">Wähle das Gerät in der Verwaltung unter „Machines“. Aktiviere bei „Edit route settings“ die Option „Use as exit node“.</p></li>
+              <li><strong data-en="Check the local connection">Lokale Verbindung prüfen</strong><p data-en="Use a separate userspace service running as the same Linux user as Pull. Sign in with the same Tailscale account as the exit device and select it as the exit node. Bind the HTTP proxy to 127.0.0.1 only.">Der separate Userspace-Dienst muss unter demselben Linux-Benutzer wie Pull laufen. Melde ihn mit demselben Tailscale-Konto wie das Ausgangsgerät an und wähle es als Exit Node. Binde den HTTP-Proxy nur an 127.0.0.1.</p></li>
+            </ol>
+            <details id="wizard-options" hidden>
+              <summary data-en="Example parameters for your own service">Beispielparameter für einen eigenen Dienst</summary>
+              <code id="wizard-flags">--tun=userspace-networking
+--outbound-http-proxy-listen=127.0.0.1:PORT
+--socket=$XDG_RUNTIME_DIR/pull-tailscale/tailscaled.sock</code>
+              <button class="text-button" type="button" id="wizard-copy" data-en="Copy parameters">Parameter kopieren</button>
+              <p data-en="Replace PORT with a free local port. Keep the existing service and system routes unchanged. Pull does not install a tunnel or change the service.">Ersetze PORT durch einen freien lokalen Port. Lass bestehende Dienste und Systemrouten unverändert. Pull installiert keinen Tunnel und ändert keinen Dienst.</p>
+            </details>
+          </div>
+          <div id="wizard-discovery" hidden>
+            <p id="wizard-note" role="status"></p>
+            <label id="wizard-selection">
+              <span id="wizard-kind"></span>
+              <select id="wizard-choice"></select>
+            </label>
+            <button type="button" id="wizard-refresh" class="text-button"><svg aria-hidden="true"><use href="/icons.svg#refresh"/></svg><span data-en="Search again">Erneut suchen</span></button>
+          </div>
+          <div id="wizard-result" hidden>
+            <div class="wizard-verified"><svg aria-hidden="true"><use href="/icons.svg#check"/></svg><strong id="wizard-verified-name"></strong></div>
+            <p id="wizard-description"></p>
+            <p data-en="Review the selection in Settings, then save to activate it.">Prüfe die Auswahl anschließend in den Einstellungen und speichere sie, um sie zu aktivieren.</p>
+          </div>
+          <p id="wizard-error" class="form-error" role="alert"></p>
+        </div>
+        <div class="preferences-footer">
+          <button type="button" id="wizard-cancel" class="text-button" data-en="Cancel">Abbrechen</button>
+          <button type="button" id="wizard-back" class="quiet" data-en="Back">Zurück</button>
+          <button type="button" id="wizard-next" class="primary"></button>
+        </div>
+      </div>
     </dialog>
     <dialog id="favorite" class="modal" aria-labelledby="favorite-heading">
       <form method="dialog" id="favorite-form">
@@ -323,6 +531,8 @@
       <p>Bei YouTube kannst du bereits gesendete Abschnitte aus der verfügbaren Rückschau sichern. Im Studio schneidest du ab dem Beginn deiner eigenen Aufnahme. Mit M setzt du eine Marke, mit I und O die Schnittpunkte.</p>
       <h3>Mediathek</h3>
       <p>Hier findest du deine fertigen Dateien auch nach einem Neustart von Pull. Über den Papierkorb kannst du eine Datei und ihren Eintrag dauerhaft löschen.</p>
+      <h3>An Gerät senden</h3>
+      <p>Du kannst eine Kopie eines fertigen Videos per Tailscale an das in den Einstellungen gewählte Gerät senden. Die Datei in Pull bleibt erhalten.</p>
     </dialog>
 
     <dialog id="studio" aria-labelledby="studio-name">
@@ -349,10 +559,12 @@
             </div>
             <button type="button" id="studio-cancel">Abbrechen</button>
             <button type="button" id="studio-stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>Stoppen &amp; speichern</button>
+            <div id="studio-galaxy" role="status" hidden></div>
             <a id="studio-save" download hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>Aufnahme speichern</a>
           </div>
         </div>
         <p id="studio-alert" role="alert" hidden></p>
+        <p id="studio-send-error" role="alert" hidden></p>
 
         <div class="studio-grid">
           <div class="studio-left">

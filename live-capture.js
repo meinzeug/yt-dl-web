@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
+import { spawnMedia } from './media-process.js';
 import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { restriction } from './youtube-guard.js';
+import { mediaFormat, mediaProxyError } from './media-proxy.js';
 
 function liveFormat(quality) {
   const limit = ['2160', '1440', '1080', '720', '480'].includes(quality)
@@ -34,11 +35,11 @@ export async function captureLive(job, command, baseArgs, rawPath, onRestriction
   const playlist = rawPath.replace(/\.ts$/, '.m3u8');
   const hls = '-f hls -hls_time 2 -hls_flags single_file -hls_playlist_type event -hls_list_size 0';
   const detached = process.platform !== 'win32';
-  const child = spawn(command, [
+  const child = spawnMedia(command, [
     ...baseArgs, '--no-playlist', '--no-warnings', '--no-progress',
     '--match-filter', `is_live & id = ${job.liveId}`, '--no-live-from-start',
     '--downloader', 'ffmpeg', '--downloader-args', `ffmpeg_o:-progress pipe:1 -nostats ${hls}${limit}`,
-    '--fixup', 'never', '--no-part', '-o', playlist, '-f', liveFormat(job.quality),
+    '--fixup', 'never', '--no-part', '-o', playlist, '-f', mediaFormat(liveFormat(job.quality)),
     ...job.authenticationArgs, job.sourceUrl
   ], { detached, stdio: ['ignore', 'pipe', 'pipe'] });
   job.process = child;
@@ -89,6 +90,7 @@ export async function captureLive(job, command, baseArgs, rawPath, onRestriction
 
   if (job.status === 'cancelled') return;
   if (failedToStart) throw new Error('yt-dlp konnte nicht gestartet werden.');
+  if (code === 125) throw new Error('Netzwerkschutz nicht verfügbar. Die Aufnahme wurde gesperrt.');
   const file = await stat(rawPath).catch(() => null);
   const reason = code !== 0 && onRestriction && restriction(diagnostics);
   if (reason) {
@@ -99,6 +101,8 @@ export async function captureLive(job, command, baseArgs, rawPath, onRestriction
   if (!file?.size) {
     if (job.status === 'stopping') throw new Error(stoppedEarly);
     if (/no space left/i.test(diagnostics)) throw new Error('Nicht genug freier Speicherplatz für die Aufnahme.');
+    const proxyError = mediaProxyError(diagnostics);
+    if (proxyError) throw proxyError;
     if (/sign in|cookies|403 forbidden/i.test(diagnostics)) {
       throw new Error('Zugriff auf den Stream abgelehnt. Prüfe deine Browser-Anmeldung und analysiere den Link erneut.');
     }

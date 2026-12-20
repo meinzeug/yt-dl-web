@@ -83,6 +83,7 @@ test('übergibt nur freigegebene Werkzeuge an yt-dlp', () => {
   assert.ok(args.includes('--download-sections'));
   assert.ok(args.includes('--ignore-config'));
   assert.ok(args.includes('--js-runtimes'));
+  assert.ok(args.includes(`node:${process.execPath}`));
   assert.ok(args.includes('--remote-components'));
   assert.ok(args.includes('*0:10-0:20'));
   assert.ok(args.includes('--force-keyframes-at-cuts'));
@@ -205,4 +206,48 @@ test('andere Anbieter können bei Anmeldefehlern weiter ihre konfigurierten Sitz
   });
   assert.equal(calls.length, 2);
   assert.deepEqual(result.authenticationArgs, []);
+});
+
+test('wiederholt Formatfehler anderer Anbieter nicht mit weiteren Sitzungen', async () => {
+  let calls = 0;
+  await assert.rejects(fetchMediaInfo('https://example.com/video', {
+    candidates: [['--cookies-from-browser', 'chrome'], []],
+    run: async () => {
+      calls += 1;
+      throw new Error('Requested format is not available');
+    }
+  }), /Requested format is not available/);
+  assert.equal(calls, 1);
+});
+
+test('verwendet eine Browser-Kennung nur für TikTok-Downloads und Kurzlinks', () => {
+  const argsFor = (url) => buildDownloadArgs({
+    url,
+    mode: 'video',
+    quality: 'best',
+    authenticationArgs: [],
+    tools: {}
+  }, '/tmp/%(title)s.%(ext)s');
+
+  for (const url of [
+    'https://www.tiktok.com/@beatforge.official/video/7699538262808956193?is_from_webapp=1&sender_device=pc',
+    'https://vm.tiktok.com/example/',
+    'https://vt.tiktok.com/example/',
+    'https://www.tiktokv.com/share/video/7699538262808956193/'
+  ]) {
+    const args = argsFor(url);
+    const userAgentIndex = args.indexOf('--user-agent');
+    assert.notEqual(userAgentIndex, -1, url);
+    assert.match(args[userAgentIndex + 1], /^Mozilla\/5\.0 .*Chrome\//);
+    assert.equal(args.at(-1), url);
+  }
+
+  for (const url of [
+    'https://www.youtube.com/watch?v=example',
+    'https://example.com/video?url=https://www.tiktok.com/',
+    'https://tiktok.com.example.com/video',
+    'https://nottiktok.com/video'
+  ]) {
+    assert.equal(argsFor(url).includes('--user-agent'), false, url);
+  }
 });

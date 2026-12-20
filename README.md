@@ -1,121 +1,137 @@
-# PULL — yt-dl-web
+**Deutsch** · [English](README.en.md)
 
-Ein lokales, responsives Web-Dashboard für [yt-dlp](https://github.com/yt-dlp/yt-dlp). Links analysieren, Videoqualität oder Audioformat wählen und den Download-Fortschritt direkt im Browser verfolgen.
+# Pull · Downloads und Live-Aufnahmen
 
-Neben YouTube funktionieren alle Plattformen, die von der installierten yt-dlp-Version unterstützt werden, unter anderem Vimeo, TikTok, Instagram, Facebook, X, Twitch, SoundCloud und viele Mediatheken.
+Videos, Musik und Livestreams im Browser speichern, während der Aufnahme Clips schneiden und fertige Videos direkt ans eigene Handy senden. Pull läuft lokal mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) und [FFmpeg](https://ffmpeg.org/).
 
-## Funktionen
+![Pull-Dashboard mit Eingabefeld, Live-Schnellstart und aktuellen Aufträgen](docs/images/de/dashboard.png)
 
-- Ganze Videos oder frei wählbare Ausschnitte über Start- und Endzeit
-- Optional framegenaue Schnitte mit FFmpeg
-- Video bis 4K sowie MP3, M4A, Opus und WAV
-- Metadaten, Kapitel und Cover in die fertige Datei einbetten
-- Vorhandene oder automatisch erzeugte Untertitel einbetten
-- SponsorBlock-Segmente bei YouTube optional entfernen
-- Vorschau, Fortschritt, Warteschlange und Abbruch direkt im Browser
-- Livestreams von YouTube und TikTok als MP4 aufnehmen und während der Sendung Ausschnitte speichern
+[Start](#schnellstart) · [Verbindung](#internetzugang) · [Tailscale](#tailscale-einrichten) · [Anmeldung](#browserprofile-und-cookies) · [Downloads](#video-und-audio) · [Live](#livestreams) · [Studio](#aufnahmestudio) · [Clips](#live-clip) · [Mediathek](#mediathek-und-versand) · [Konfiguration](#konfiguration)
 
-## Livestreams und Ausschnitte
+Die Screenshots zeigen das Dashboard mit Beispieldaten. Geräte, Browserprofile und verfügbare Formate hängen von deiner Installation ab.
 
-Wähle **Livestream** und gib einen YouTube-Link, einen Kanal wie `@BerlinBerlinTV` oder ein TikTok-Profil ein. Bei einem Namen bestimmt die Plattformauswahl, wo Pull sucht. Direktlinks funktionieren auch unter **Video & Audio**.
+## Schnellstart
 
-1. **Analysieren** prüft ausschließlich den Link und zeigt bei einem laufenden Stream **LIVE** an.
-2. Wähle die Videoqualität und **Ohne Limit**, eine vorgegebene Dauer oder **Eigene**. Mit **Aufnahme starten** öffnest du das Studio. Ohne Limit läuft die Aufnahme bis zum manuellen Stopp oder dem Ende der Sendung.
-3. **Stoppen & speichern** schließt die Aufnahme als MP4 mit Bild und Ton ab. Ein Zeitlimit löst das Speichern automatisch aus. **Abbrechen** verwirft nach Bestätigung die laufende Aufnahme. Bereits fertige Clips bleiben erhalten.
-
-Über das Plus im **Live-Schnellstart** kannst du Kanäle als Favoriten merken. Ein Klick auf einen Favoriten prüft den aktuellen Stream. Das Zahnrad öffnet die Voreinstellungen für Qualität, Audioformat und Dauer. Favoriten und Voreinstellungen gelten für den jeweiligen Browser und die lokale Adresse.
-
-### Live-Clip
-
-**Live-Clip** speichert einen bereits gesendeten Abschnitt direkt aus der YouTube-Rückschau. Die Zeiten zählen ab Sendebeginn. Du kannst einen Bereich auf der Zeitleiste wählen oder beide Zeiten eingeben. Die Vorgaben für die letzten 30 Sekunden, die letzte Minute, die letzten fünf Minuten und das gesamte verfügbare Zeitfenster folgen dem Livebild, bis du die Auswahl bearbeitest. Die Rückschau kann sich verschieben und steht nur bei manchen Streams zur Verfügung. Dafür muss keine eigene Aufnahme laufen.
-
-Im Studio kannst du ab dem Beginn deiner eigenen Aufnahme Clips erstellen. Das funktioniert auch bei TikTok und wenn YouTube keine Rückschau anbietet.
-
-### Aufnahmestudio
-
-Nach **Aufnahme starten** öffnet sich das Studio automatisch. Das erste Bild erscheint, sobald FFmpeg den ersten Abschnitt geschrieben hat. Die Vorschau läuft mit einigen Sekunden Verzögerung und startet stumm. Lautstärke, Pause und Zurückspulen ändern nur die Vorschau. **Zum Livebild** bringt dich zur aktuellen Wiedergabe zurück.
-
-1. Ziehe die Griffe auf der Zeitleiste oder spule zur gewünschten Stelle. Mit **M** merkst du dir eine Position, mit **I** und **O** setzt du Anfang und Ende eines Clips. Du kannst die Zeiten auch direkt eingeben.
-2. Prüfe den Bereich mit **Auswahl abspielen** und wähle **Clip exportieren**. Unter **Meine Clips** kannst du die fertigen MP4-Dateien speichern. Die Aufnahme läuft dabei weiter.
-3. Mit **Zur Übersicht** oder **Esc** verlässt du das Studio. In der Downloadliste kommst du über **Studio** zurück. Marken und Schnittzeiten bleiben beim Neuladen im selben Tab erhalten.
-4. **Stoppen & speichern** schließt die Aufnahme ab. Im Studio kannst du die fertige Datei ansehen, speichern und weitere Clips daraus erstellen.
-
-Zeiten kannst du in Sekunden, `MM:SS` oder `HH:MM:SS` eingeben. Lass den Server während der Aufnahme laufen. Du kannst den Tab schließen und die Warteschlange später wieder öffnen. Beim Speichern wird vorübergehend Platz für die Aufnahme und die fertige MP4-Datei benötigt. Ist die Analyse älter als 30 Minuten, analysiere den Link vor einer neuen Aufnahme oder Rückschau erneut.
-
-## Voraussetzungen
-
-- Node.js 20 oder neuer
-- `yt-dlp` im `PATH`
-- `ffmpeg` zum Zusammenführen und Konvertieren von Video/Audio
-
-Unter Debian/Ubuntu lässt sich `ffmpeg` über die Paketverwaltung installieren. Für `yt-dlp` empfiehlt sich die jeweils aktuelle offizielle Version.
-
-## Start
-
-Am einfachsten startest du alles mit:
+Für Linux benötigst du Node.js ab Version 22, npm, Bash, curl, Python 3 mit `venv`, FFmpeg und ffprobe. Für geschützte Verbindungen kommen ein C-Compiler, aktuelle Linux-Header und ein Kernel mit Landlock-Netzwerkregeln und seccomp hinzu. Für die automatische Tailscale-Suche braucht Pull `pgrep` aus procps.
 
 ```bash
+git clone https://github.com/meinzeug/yt-dl-web.git
+cd yt-dl-web
 ./start.sh
 ```
 
-Das Skript installiert bei Bedarf die Node-Pakete, sucht einen freien Port und öffnet das Dashboard. Beendet wird es mit `Strg+C`. Für YouTube verwendet Pull in der Voreinstellung keine Cookies aus Browserprofilen oder Dateien. Für andere Plattformen kann das Startskript weiterhin vorhandene Sitzungen auswählen.
+1. Falls für die Installation Pakete fehlen, fragt Pull vor dem ersten Abruf nach dem Port deines lokalen HTTP-Proxys. Mit `DIRECT` erlaubst du ausdrücklich den direkten Internetzugang. Einen bereits konfigurierten Zugang verwendet Pull auch für die Installation.
+2. Öffne [localhost:3080](http://localhost:3080). Ist der Port belegt, zeigt das Startskript die verwendete Adresse im Terminal an. Bei einer frischen Installation ohne gewählten Zugang bleibt die Mediathek verfügbar, externe Abrufe warten auf deine Auswahl.
+3. Über das Zahnrad erreichst du **Verbindung**, **Anmeldung** und **Downloads**. Deutsch ist voreingestellt. Für Englisch wähle **English** und speichere die Einstellungen.
 
-Die für aktuelle YouTube-JavaScript-Challenges benötigte Node-Laufzeit und offizielle `yt-dlp-ejs`-Komponente werden automatisch verwendet.
+`./start.sh` verwaltet yt-dlp in `.venv` und prüft nach einer erfolgreichen Aktualisierung frühestens am nächsten Tag erneut. Mit `YTDLP_BIN` kannst du eine eigene Installation verwenden. Sind die Abhängigkeiten bereits installiert und ist yt-dlp im Suchpfad, genügen `npm start` oder für die Entwicklung `npm run dev`. Beende Pull mit `Strg+C`.
 
-Alternativ ist der manuelle Start weiterhin möglich:
+## Internetzugang
 
-```bash
-npm install
-npm start
-```
+![Einstellungen für Internetzugang, Verbindungsstatus und Taildrop](docs/images/de/connection.png)
 
-Danach ist das Dashboard unter [http://localhost:3080](http://localhost:3080) erreichbar.
-
-Für die Entwicklung mit automatischem Neustart:
-
-```bash
-npm run dev
-```
-
-## Schutz vor zu vielen YouTube-Anfragen
-
-Pull lässt pro Server höchstens eine YouTube-Analyse und einen YouTube-Transfer gleichzeitig zu. Ein Transfer kann ein Download, eine Live-Aufnahme oder ein Abruf aus der Online-Rückschau sein. Bereits lokal aufgezeichnetes Material lässt sich auch während einer Pause schneiden und speichern.
-
-| Auslöser | Verhalten |
+| Auswahl | Was Pull verwendet |
 | --- | --- |
-| Neuer Start einer Analyse oder eines Transfers | Mindestens 10 Sekunden Abstand zum vorherigen YouTube-Start |
-| 20 Starts innerhalb der letzten 60 Minuten | Pause, bis der älteste Start aus dem Zeitfenster fällt |
-| HTTP 429, ausdrückliche Drosselung oder Bot-Prüfung | 6 Stunden Pause |
-| HTTP 403 oder „Dieser Inhalt ist nicht verfügbar“ | 30 Minuten vorsorgliche Pause, da auch ein einzelner Inhalt betroffen sein kann |
+| **Lokaler Proxy** | Einen vertrauenswürdigen HTTP-Proxy auf `127.0.0.1` und dem gewählten Port. Der Betreiber des Proxys bestimmt dessen Ausgang. |
+| **Tailscale** | Einen im Assistenten geprüften lokalen Userspace-Dienst mit aktiver Exit Node. |
+| **Galaxy A52** | Auf Installationen mit dem passenden Gateway den vorhandenen Zugang auf Port `17853`. Die lokale Gateway-Prüfung zählt auch bei veraltetem Online-Status. |
+| **Normal** | Nach deiner Bestätigung den direkten Zugang mit der öffentlichen IP des Servers. |
 
-Eine Analyse und der anschließende Download zählen zusammen als zwei Starts. Ein Start kann mehrere HTTP-Anfragen erzeugen. Innerhalb von yt-dlp liegen zusätzlich zwei Sekunden zwischen den Anfragen zur Ermittlung der Videodaten. Pull schaltet die Wiederholungen für Extraktion, Übertragung und einzelne Fragmente bei YouTube aus. Es wechselt bei Fehlern weder das Browserprofil noch die Anmeldemethode. Für ein eingebettetes YouTube-Video bitte den direkten YouTube-Link verwenden.
+Pull prüft den lokalen Zugang und führt über den Proxy regelmäßig einen TLS-Verbindungsaufbau zu `api.ipify.org` durch. Der Status erscheint oben im Dashboard. Beim Ausfall blockiert Pull neue Abrufe, unterbricht betroffene Transfers und prüft die Verbindung automatisch erneut. Bereits empfangene Live-Daten versucht Pull zu sichern. Fehlgeschlagene Aufträge kannst du nach der Wiederherstellung neu starten. **Pull wechselt nie automatisch auf Normal.**
 
-Die Zeiten sind lokale Vorsichtsmaßnahmen. Sie garantieren keine Freigabe durch YouTube. Die Oberfläche zeigt Grund und Ende der Pause an. Betroffene wartende Aufträge werden beim Startversuch mit einem Hinweis beendet. Nach der Pause kannst du sie bewusst neu anstoßen. Andere Anbieter und die Mediathek bleiben verfügbar.
+Die gewählte Verbindung gilt für Analyse, Medien, Untertitel, Weiterleitungen, Streamsegmente und die Tailscale-Web-API. YouTube-Vorschaubilder kommen über Pull. Fremde Bildadressen öffnet der Browser nicht. Der Verbindungsschutz für Programme wie yt-dlp und FFmpeg gilt auch für deren Unterprozesse. Warte vor dem Wechsel, bis Analysen, Downloads und Übertragungen abgeschlossen sind.
 
-Pull speichert den gemeinsamen Stundenzähler und das Ende der Pause in `.pull-youtube.json` im Download-Verzeichnis. Die Datei enthält ausschließlich Startzeiten, Ablaufzeit und eine Fehlerkategorie. Ein Neustart oder ein weiterer Server mit derselben Mediathek übernimmt diese Werte. Den aktuellen Status liefert `GET /api/youtube-status`. Abgewiesene YouTube-Anfragen erhalten HTTP 429 und einen `Retry-After`-Header in Sekunden.
+## Tailscale einrichten
+
+Öffne **Einstellungen → Verbindung → Tailscale hinzufügen**. Ein Empfangsgerät erhält eine Videokopie. Eine Exit Node bestimmt, über welches Gerät Pull ins Internet geht. Du kannst beide Rollen getrennt vergeben.
+
+### Geräte im Konto anzeigen und anmelden
+
+![Geräteliste mit Freigabestatus und Anmeldung über einen Einmalschlüssel](docs/images/de/account.png)
+
+1. Wähle im Assistenten den gewünschten Zweck. Die lokale Suche funktioniert auch ohne API-Schlüssel.
+2. Für die Kontoliste und neue Anmeldungen hinterlege einen [Tailscale-API-Schlüssel](https://tailscale.com/docs/reference/tailscale-api) als einzige Zeile in `~/tail.txt` beim Benutzer von Pull. Alternativ gib den Dateipfad über `PULL_TAILSCALE_API_KEY_FILE` an. Schütze die Datei mit `chmod 600 ~/tail.txt`. Pull liest eine eigene reguläre Datei, keine symbolische Verknüpfung. Die Web-API benötigt einen funktionierenden Internetzugang in Pull.
+3. Für neue Hardware öffne **Neues Gerät mit Einmalschlüssel anmelden** und bestätige die Erstellung. Dafür muss dein Tailscale-Konto Schlüssel erstellen dürfen. Pull fordert einen [einmal verwendbaren Anmeldeschlüssel](https://tailscale.com/docs/features/access-control/auth-keys) mit zehn Minuten Gültigkeit an. Der API-Schlüssel bleibt auf dem Server.
+4. Kopiere den Einmalschlüssel. Öffne auf dem neuen Mobilgerät die Tailscale-Anmeldung und wähle **⋯ → Use an auth key**. Für Linux zeigt der Assistent eine verdeckte Eingabe. Leere danach die Zwischenablage und aktualisiere die Geräteliste. Falls nötig, gib das Gerät in der Tailscale-Verwaltung frei.
+
+Beim Verlassen des Schritts entfernt Pull den Schlüssel aus dem Speicher der Oberfläche. Unbenutzte Schlüssel bleiben bis zum Ablauf oder Widerruf in Tailscale gültig. Ein angemeldetes Gerät bleibt anschließend verbunden, solange seine eigene Autorisierung gilt.
+
+### Verbindung prüfen und übernehmen
+
+![Bestätigung im letzten Schritt des Tailscale-Assistenten](docs/images/de/tailscale.png)
+
+- **Empfangsgerät** · Aktiviere [Taildrop](https://tailscale.com/docs/features/taildrop) in der Tailscale-Verwaltung unter **General → Send Files**. Melde beide Geräte mit demselben Konto an und verwende Geräte ohne Tags. Pull fragt den lokalen Tailscale-Dienst nach zulässigen Empfängern.
+- **Internetzugang** · Aktiviere auf dem Ausgangsgerät **Run as exit node** und gib die [Exit Node](https://tailscale.com/docs/features/exit-nodes) in der Verwaltung frei. Auf dem Pull-Rechner muss ein eigener [Userspace-Dienst](https://tailscale.com/docs/concepts/userspace-networking) desselben Linux-Benutzers diese Exit Node bereits verwenden. Der Assistent zeigt die benötigten Parameter. Der Dienst braucht `--tun=userspace-networking`, einen absoluten `--socket`-Pfad und `--outbound-http-proxy-listen=127.0.0.1:PORT` mit einem freien, nicht reservierten Port.
+
+Klicke **Jetzt suchen → Verbindung prüfen → Übernehmen** und anschließend **Einstellungen speichern**. Eine Freigabe im Konto allein genügt für den Datenverkehr noch nicht. Pull prüft den lokalen Dienst und bei Internetzugängen auch den Weg durch den Proxy. Es installiert keinen VPN-Dienst und verändert weder Systemrouten noch die Konfiguration bestehender Tunnel.
+
+## Browserprofile und Cookies
+
+![Getrennte Anmeldeoptionen für YouTube und andere Plattformen](docs/images/de/profiles.png)
+
+Wähle für **YouTube** und **Andere Plattformen** separat die Servervorgabe, **Ohne Anmeldung**, eine vorhandene Cookie-Datei oder ein erkanntes Browserprofil. Pull sucht auf dem Server nach Chrome, Chromium, Brave, Edge, Vivaldi und Firefox. Ein Profil auf dem entfernten Gerät, mit dem du das Dashboard öffnest, steht dem Server nicht automatisch zur Verfügung.
+
+YouTube startet standardmäßig ohne Anmeldung. Die Nutzung eines YouTube-Browserprofils musst du ausdrücklich bestätigen. Für andere Dienste kann das Startskript eine vorhandene Sitzung auswählen. Bewahre Cookie-Dateien im Netscape-Format geschützt außerhalb des Repositorys auf. Der Browser erhält keine Cookie-Inhalte.
+
+## Video und Audio
+
+![Download mit Qualitätswahl, Ausschnitt und weiteren Optionen](docs/images/de/download.png)
+
+Füge einen einzelnen Link ein und klicke **Analysieren**. Wähle eine Videoqualität bis 4K oder extrahiere MP3, M4A, Opus oder WAV. Unter **Ausschnitt & Optionen** kannst du Zeiten festlegen, framegenau schneiden, Kapitel, Cover und Untertitel einbetten oder bei YouTube SponsorBlock verwenden. **Download starten** legt den Auftrag an.
+
+Die installierte yt-dlp-Version und der jeweilige Anbieter bestimmen, was verfügbar ist. Pull unterstützt unter anderem YouTube, TikTok, Vimeo und SoundCloud. Es verarbeitet einzelne Beiträge. Zwei Transfers können gleichzeitig laufen. Für eine neue Live-Aufnahme muss ein Platz frei sein.
+
+## Livestreams
+
+![Live-Analyse mit Qualität, Dauer und Start der Aufnahme](docs/images/de/live.png)
+
+1. Wähle **Livestream** und gib einen YouTube-Link, einen Kanalnamen oder ein TikTok-Profil ein. Favoriten im **Live-Schnellstart** prüfen den aktuellen Stream mit einem Klick.
+2. **Analysieren** prüft nur die Quelle. Bei einer laufenden Sendung erscheint **LIVE**. Wähle Qualität und **Ohne Limit**, eine Vorgabe oder **Eigene**. Nach 30 Minuten brauchst du eine neue Analyse.
+3. **Aufnahme starten** öffnet das Studio. Der Server muss weiterlaufen, den Tab kannst du schließen. Bei einem Zeitlimit oder dem Ende der Sendung speichert Pull automatisch.
+
+## Aufnahmestudio
+
+![Aufnahmestudio mit Vorschau, Zeitleiste, Markierungen und Clip-Export](docs/images/de/studio.png)
+
+Die Vorschau startet stumm mit einigen Sekunden Verzögerung. Pausieren und Zurückspulen beeinflussen nur die Wiedergabe. Mit **M** setzt du eine Marke, mit **I** und **O** die Grenzen eines Clips. Prüfe den Bereich mit **Auswahl abspielen** und wähle **Clip exportieren**. Die Aufnahme läuft weiter.
+
+**Stoppen & speichern** schließt die Aufnahme als MP4 mit Bild und Ton ab. Dafür brauchst du vorübergehend Platz für Rohdaten und MP4. **Abbrechen** verwirft nach Bestätigung die laufende Aufnahme. Bereits exportierte Clips bleiben erhalten. Mit **Esc** verlässt du das Studio und öffnest es über die Auftragsliste wieder.
+
+## Live-Clip
+
+![Zeitbereich in der verfügbaren YouTube-Rückschau](docs/images/de/clip.png)
+
+Bei YouTube kannst du während einer Sendung ohne eigene laufende Aufnahme eine Passage aus der verfügbaren Rückschau speichern. Ziehe die Griffe oder gib Start und Ende ab Sendebeginn in Sekunden, `MM:SS` oder `HH:MM:SS` ein. Die Schnellwahl für die letzten 30 Sekunden, eine Minute oder fünf Minuten folgt dem Livebild, bis du die Auswahl bearbeitest.
+
+Das Zeitfenster hängt vom Sender ab. Im Studio kannst du auf das lokal aufgezeichnete Material ab Beginn deiner eigenen Aufnahme zurückgreifen, auch bei TikTok.
+
+## Mediathek und Versand
+
+![Mediathek mit fertigen Videos, Suche und Versand an ein Gerät](docs/images/de/library.png)
+
+Suche nach Titel, Kanal oder Dateityp. Bei einem fertigen Video sendet **Senden** beziehungsweise **Aufs Galaxy** eine Kopie per Taildrop an das gewählte Gerät. Die lokale Datei bleibt erhalten. Erneuten Versand und Löschen bestätigst du gesondert.
+
+Pull speichert den Listeneintrag als `.pull.json` neben der Datei und lädt ihn beim Neustart. Auch ältere Ordner mit genau einer fertigen Mediendatei werden erkannt. Sichere für einen Umzug das gesamte Download-Verzeichnis.
 
 ## Konfiguration
 
-| Variable | Standard | Bedeutung |
-| --- | --- | --- |
-| `PORT` | `3080` | HTTP-Port des lokalen Dashboards auf `127.0.0.1` |
-| `PULL_DOWNLOAD_ROOT` | `downloads/` im Projekt | Verzeichnis für Medien und Mediathek-Einträge |
-| `YTDLP_BIN` | `yt-dlp` | Pfad oder Name der yt-dlp-Datei |
-| `PULL_YOUTUBE_COOKIES` | – | Optionaler Pfad zu einer ausschließlich für YouTube gewählten Cookie-Datei im Netscape-Format |
-| `YTDLP_COOKIES` | – | Pfad zu einer Netscape-Cookie-Datei für andere Plattformen |
-| `YTDLP_COOKIES_FROM_BROWSER` | – | Browserprofil für andere Plattformen, z. B. `firefox` oder `chrome:Default` |
+| Einstellung | Wirkung |
+| --- | --- |
+| `PORT` · `NO_BROWSER=1` | Lokaler Port, standardmäßig `3080`. Unterdrückt bei Bedarf das Öffnen des Browsers im Startskript. |
+| `PULL_DOWNLOAD_ROOT` · `YTDLP_BIN` | Medienordner, standardmäßig `downloads/`, und optional ein eigener yt-dlp-Pfad. |
+| `DOWNLOAD_PROXY` | Vorgabe im Format `http://127.0.0.1:PORT`. Auch `PULL_MEDIA_PROXY` und die Datei `~/.config/yt-dl-web/media-proxy` werden unterstützt. |
+| `PULL_TAILSCALE_API_KEY_FILE` | Pfad zur privaten Schlüsseldatei. Standard ist `~/tail.txt`. |
+| `PULL_TAILSCALE_SOCKET` | Eigener absoluter Pfad zum lokalen Taildrop-Socket. Sonst sucht Pull den Systemdienst und eigene Userspace-Dienste. Das vorhandene A52-Gateway hat Vorrang. |
+| `PULL_YOUTUBE_COOKIES` | Eigene Cookie-Datei für YouTube. Die lokale Datei `youtube-cookies.txt` ist alternativ in der Oberfläche wählbar. |
+| `YTDLP_COOKIES` · `YTDLP_COOKIES_FROM_BROWSER` | Cookie-Datei oder Browserprofil für andere Dienste, etwa `firefox` oder `chrome:Default`. |
 
-## Mediathek
+Gespeicherte Servereinstellungen in `~/.config/yt-dl-web/routing.json` haben Vorrang vor den Startvorgaben. Pull beachtet `XDG_CONFIG_HOME`. Sprache, Favoriten und Download-Vorgaben speichert der jeweilige Browser. Betreibe das Dashboard ausschließlich auf einem vertrauenswürdigen lokalen Rechner. Es hat keine eigene Benutzeranmeldung.
 
-Pull speichert fertige Dateien dauerhaft. Die **Mediathek** lässt sich nach Titel, Kanal oder Dateityp durchsuchen. Beim Neustart liest Pull für jeden Auftrag die lokale Datei `.pull.json` neben der Mediendatei. Ältere Auftragsordner mit einer eindeutigen fertigen Mediendatei werden auch ohne diese Metadaten eingelesen. In dem Fall dienen Dateiname und Änderungsdatum als Ersatz. Über den Papierkorb entfernst du nach Bestätigung die Datei und ihren Listeneintrag.
+### Fehler beheben und testen
 
-Wenn Pull nach einem Update eine veraltete Serverversion meldet, schließe laufende Downloads ab und starte den Server neu. Bei einem regulären Herunterfahren versucht Pull, laufende Aufnahmen abzuschließen. Bei einem Stromausfall oder erzwungenen Prozessabbruch können unfertige Aufnahmen verloren gehen.
+- **Verbindung nicht bestätigt** · Prüfe, ob der aktuelle Pull-Server läuft. Starte ihn nach Abschluss aller Aufträge neu und lade die Seite neu. Bei einem VPN-Ausfall prüfe den lokalen Proxy und die Exit Node.
+- **Netzwerkschutz nicht verfügbar** · Der geschützte Modus benötigt Linux auf x86-64 oder ARM64, Landlock ab ABI 4, seccomp-Benachrichtigungen und `pidfd_getfd`. Bei fehlender Unterstützung bleiben externe Programme gesperrt. In Containern bezeichnet `127.0.0.1` den eigenen Netzwerk-Namensraum. Pull wird direkt auf dem Host betrieben. Gib den Proxy nicht im LAN frei.
+- **YouTube pausiert** · Pull erlaubt je eine parallele Analyse und Übertragung, mindestens zehn Sekunden Abstand und insgesamt 20 Starts pro Stunde. Analyse und Download zählen einzeln. Bei 429 oder Bot-Prüfung pausiert Pull sechs Stunden, bei 403 oder verweigertem Inhalt 30 Minuten. `GET /api/youtube-status` zeigt den Stand. Die Datei `.pull-youtube.json` erhält die Pause über Neustarts. Lokale Schnitte bleiben möglich.
+- **Tests** · Führe `npm run check`, `npm test` und mit der eingerichteten Python-Umgebung `.venv/bin/python -m unittest discover -s test -p '*_test.py'` aus.
 
-## Hinweise
-
-- Das Dashboard verarbeitet bewusst immer nur ein einzelnes Video, keine Playlists.
-- Welche Qualitätsstufen, Untertitel und Metadaten verfügbar sind, hängt von der jeweiligen Plattform und dem konkreten Inhalt ab.
-- Zwei Downloads oder Aufnahmen können gleichzeitig laufen. Für YouTube gilt zusätzlich das Limit von einem Transfer. Normale Downloads warten bei Bedarf. Eine neue Live-Aufnahme braucht sofort einen freien Platz. Zusätzlich kann jeweils ein lokaler Live-Ausschnitt exportiert werden.
-- Lokale und private Netzwerkadressen werden als Downloadquelle abgelehnt.
-- Eine optionale Cookie-Datei für YouTube enthält vertrauliche Anmeldedaten. Speichere sie außerhalb des Projekts und schütze sie vor dem Zugriff anderer Benutzer.
-- Lade nur Inhalte herunter, für die du die notwendigen Rechte besitzt, und beachte die Nutzungsbedingungen der jeweiligen Plattform.
+Nutze Pull nur für Inhalte, die du speichern darfst. Beachte die Bedingungen des jeweiligen Anbieters.
