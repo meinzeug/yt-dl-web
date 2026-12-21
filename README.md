@@ -22,7 +22,7 @@ cd yt-dl-web
 
 1. Falls für die Installation Pakete fehlen, fragt Pull vor dem ersten Abruf nach dem Port deines lokalen HTTP-Proxys. Mit `DIRECT` erlaubst du ausdrücklich den direkten Internetzugang. Einen bereits konfigurierten Zugang verwendet Pull auch für die Installation.
 2. Öffne [localhost:3080](http://localhost:3080). Ist der Port belegt, zeigt das Startskript die verwendete Adresse im Terminal an. Bei einer frischen Installation ohne gewählten Zugang bleibt die Mediathek verfügbar, externe Abrufe warten auf deine Auswahl.
-3. Über das Zahnrad erreichst du **Verbindung**, **Anmeldung** und **Downloads**. Deutsch ist voreingestellt. Für Englisch wähle **English** und speichere die Einstellungen.
+3. Über das Zahnrad erreichst du **Verbindung**, **Tailscale**, **Anmeldung** und **Downloads**. Deutsch ist voreingestellt. Für Englisch wähle **English** und speichere die Einstellungen.
 
 `./start.sh` verwaltet yt-dlp in `.venv` und prüft nach einer erfolgreichen Aktualisierung frühestens am nächsten Tag erneut. Mit `YTDLP_BIN` kannst du eine eigene Installation verwenden. Sind die Abhängigkeiten bereits installiert und ist yt-dlp im Suchpfad, genügen `npm start` oder für die Entwicklung `npm run dev`. Beende Pull mit `Strg+C`.
 
@@ -43,14 +43,25 @@ Die gewählte Verbindung gilt für Analyse, Medien, Untertitel, Weiterleitungen,
 
 ## Tailscale einrichten
 
-Öffne **Einstellungen → Verbindung → Tailscale hinzufügen**. Ein Empfangsgerät erhält eine Videokopie. Eine Exit Node bestimmt, über welches Gerät Pull ins Internet geht. Du kannst beide Rollen getrennt vergeben.
+Öffne **Einstellungen → Tailscale**. Wenn noch kein API-Key hinterlegt ist, führt auch **Verbindung → Tailscale hinzufügen** zur Anleitung. Für die lokale Gerätesuche kannst du **Lokale Einrichtung ohne API-Key** wählen.
+
+### Zum ersten Mal anmelden
+
+![Anleitung in Pull mit Registrierung, Link zur Schlüsselverwaltung und verdecktem Eingabefeld](docs/images/de/signin.png)
+
+1. Stelle unter **Verbindung** sicher, dass Pull einen funktionierenden Internetzugang hat. Speichere deine Auswahl. Pull wechselt bei einem Ausfall nie selbstständig zum Direktzugang.
+2. Wähle **Tailscale-Konto erstellen** oder **anmelden**. Die offizielle Seite öffnet sich in deinem Browser. Richte bei Bedarf [Tailscale](https://tailscale.com/download) auf dem Pull-Rechner und deinem Gerät mit demselben Konto ein.
+3. Klicke **Zur Schlüsselverwaltung**. Wähle dort unter **API access tokens** den Punkt **Generate access token**. Wähle die Gültigkeitsdauer und kopiere den neuen Token sofort. Falls die Option fehlt, prüfe die [erforderlichen Kontorechte](https://tailscale.com/docs/reference/tailscale-api).
+4. Zurück in Pull fügst du den Token mit dem Anfang `tskey-api-` ins verdeckte Feld **API-Key für Pull** ein und klickst **Konto verbinden**. Pull prüft den Zugang anhand der Geräteliste. Erst bei Erfolg speichert es den Schlüssel auf dem Server. Leere danach die Zwischenablage.
+
+Die Anmeldung im Browser übergibt den API-Key nicht automatisch. **Du brauchst keinen zusätzlichen Auth Key für das Konto.** Ein [Auth Key](https://tailscale.com/docs/reference/key-secret-management) dient der Anmeldung einzelner Geräte. Du kannst dich dort auch direkt bei Tailscale anmelden.
 
 ### Geräte im Konto anzeigen und anmelden
 
 ![Geräteliste mit Freigabestatus und Anmeldung über einen Einmalschlüssel](docs/images/de/account.png)
 
-1. Wähle im Assistenten den gewünschten Zweck. Die lokale Suche funktioniert auch ohne API-Schlüssel.
-2. Für die Kontoliste und neue Anmeldungen hinterlege einen [Tailscale-API-Schlüssel](https://tailscale.com/docs/reference/tailscale-api) als einzige Zeile in `~/tail.txt` beim Benutzer von Pull. Alternativ gib den Dateipfad über `PULL_TAILSCALE_API_KEY_FILE` an. Schütze die Datei mit `chmod 600 ~/tail.txt`. Pull liest eine eigene reguläre Datei, keine symbolische Verknüpfung. Die Web-API benötigt einen funktionierenden Internetzugang in Pull.
+1. Öffne den Einrichtungsassistenten. Ein Empfangsgerät erhält eine Videokopie. Eine Exit Node bestimmt, über welches Gerät Pull ins Internet geht. Beide Rollen lassen sich unabhängig einrichten.
+2. Für ein bereits angemeldetes Gerät geht es direkt mit der lokalen Suche weiter.
 3. Für neue Hardware öffne **Neues Gerät mit Einmalschlüssel anmelden** und bestätige die Erstellung. Dafür muss dein Tailscale-Konto Schlüssel erstellen dürfen. Pull fordert einen [einmal verwendbaren Anmeldeschlüssel](https://tailscale.com/docs/features/access-control/auth-keys) mit zehn Minuten Gültigkeit an. Der API-Schlüssel bleibt auf dem Server.
 4. Kopiere den Einmalschlüssel. Öffne auf dem neuen Mobilgerät die Tailscale-Anmeldung und wähle **⋯ → Use an auth key**. Für Linux zeigt der Assistent eine verdeckte Eingabe. Leere danach die Zwischenablage und aktualisiere die Geräteliste. Falls nötig, gib das Gerät in der Tailscale-Verwaltung frei.
 
@@ -65,13 +76,32 @@ Beim Verlassen des Schritts entfernt Pull den Schlüssel aus dem Speicher der Ob
 
 Klicke **Jetzt suchen → Verbindung prüfen → Übernehmen** und anschließend **Einstellungen speichern**. Eine Freigabe im Konto allein genügt für den Datenverkehr noch nicht. Pull prüft den lokalen Dienst und bei Internetzugängen auch den Weg durch den Proxy. Es installiert keinen VPN-Dienst und verändert weder Systemrouten noch die Konfiguration bestehender Tunnel.
 
+### Geräte entfernen und Konto trennen
+
+![Tailscale-Kontoverwaltung und Bestätigung für das Entfernen eines Empfängers](docs/images/de/devices.png)
+
+- **Entfernen → Aus Pull entfernen** löscht die lokale Zuordnung. Beim aktiven Ausgang pausiert Pull die Downloads. Beim ausgewählten Empfänger schaltet es den Versand aus. Über **Gerät hinzufügen** kannst du das Gerät wieder einrichten. Für eine [Entfernung aus dem gesamten Tailnet](https://tailscale.com/docs/features/access-control/device-management/how-to/remove) öffne die verlinkte Tailscale-Geräteverwaltung.
+- **API-Key ändern** ersetzt den Schlüssel nach erfolgreicher Prüfung. Pull speichert einen über das Dashboard eingegebenen Key unter `~/.config/yt-dl-web/tailscale-account.json` mit Dateirechten `0600`. Halte auch Backups dieser Datei privat.
+- **Konto trennen** löscht den von Pull gespeicherten Key und unterbindet das automatische Einlesen einer externen Schlüsseldatei. Eine bereits vorhandene Datei wie `~/tail.txt` bleibt erhalten. Du kannst sie mit **Über Datei erneut verbinden** wieder verwenden. Der lokale Tunnel und angemeldete Geräte bleiben aktiv. Um den API-Key selbst zu widerrufen, öffne die [Schlüsselverwaltung](https://login.tailscale.com/admin/settings/keys).
+
 ## Browserprofile und Cookies
 
 ![Getrennte Anmeldeoptionen für YouTube und andere Plattformen](docs/images/de/profiles.png)
 
 Wähle für **YouTube** und **Andere Plattformen** separat die Servervorgabe, **Ohne Anmeldung**, eine vorhandene Cookie-Datei oder ein erkanntes Browserprofil. Pull sucht auf dem Server nach Chrome, Chromium, Brave, Edge, Vivaldi und Firefox. Ein Profil auf dem entfernten Gerät, mit dem du das Dashboard öffnest, steht dem Server nicht automatisch zur Verfügung.
 
-YouTube startet standardmäßig ohne Anmeldung. Die Nutzung eines YouTube-Browserprofils musst du ausdrücklich bestätigen. Für andere Dienste kann das Startskript eine vorhandene Sitzung auswählen. Bewahre Cookie-Dateien im Netscape-Format geschützt außerhalb des Repositorys auf. Der Browser erhält keine Cookie-Inhalte.
+Wähle unter **Einstellungen → Anmeldung** für jede Anmeldequelle ein Profil. Bestätige den Zugriff und speichere die Einstellungen. Pull verwendet das ausgewählte Profil direkt und erstellt eine private Kopie im Projektordner. YouTube startet standardmäßig ohne Anmeldung.
+
+| Anmeldequelle | Datei | Enthaltene Websites |
+| --- | --- | --- |
+| YouTube | `youtube-cookies.txt` | YouTube |
+| Andere Plattformen | `cookies.txt` | TikTok, Instagram, Facebook, Twitch, Vimeo und SoundCloud |
+
+- Beim Profilwechsel ersetzt Pull nur die zugehörige Kopie. Nach einer neuen Anmeldung im selben Profil kannst du unter **Anmeldung** erneut speichern, um `cookies.txt` zu aktualisieren. Über die Schaltfläche neben jeder Datei kannst du die Kopie jederzeit erstellen oder aktualisieren.
+- Fehlen passende Cookies, melde dich im gewählten Browserprofil bei der jeweiligen Plattform an. Scheitert der Export, bleiben die bisherigen Dateien und Einstellungen erhalten. Pull verwendet zum Export das Python-Paket `yt-dlp`, das `start.sh` lokal installiert.
+- Mit **Cookie-Datei** verwendest du die gespeicherte Kopie. **Ohne Anmeldung** oder **Servervorgabe** entfernt die zugehörige, von Pull erstellte Kopie. Eigene Dateien und über `PULL_YOUTUBE_COOKIES` oder `YTDLP_COOKIES` vorgegebene Pfade bleiben beim Profilwechsel geschützt.
+
+Cookie-Dateien enthalten private Sitzungsdaten. Halte sie geheim und nimm sie nie in Git auf. Pull speichert die Kopien im Netscape-Format mit den Dateirechten `0600`. Das Dashboard zeigt nur den Dateistatus.
 
 ## Video und Audio
 

@@ -22,7 +22,7 @@ cd yt-dl-web
 
 1. If setup needs to download packages, Pull asks for the port of your local HTTP proxy before making its first request. Type `DIRECT` to explicitly allow direct internet access. If a connection is already configured, the installer uses it.
 2. Open [localhost:3080](http://localhost:3080). If the port is busy, the startup script prints the selected address. On a fresh installation with no connection selected, the library remains accessible and external requests stay blocked until you choose a connection.
-3. Click the gear icon to open **Einstellungen**. Choose **English** and click **Einstellungen speichern**. German is the default. Settings has three tabs for **Connection**, **Sign-in** and **Downloads**.
+3. Click the gear icon to open **Einstellungen**. Choose **English** and click **Einstellungen speichern**. German is the default. Settings has four tabs for **Connection**, **Tailscale**, **Sign-in** and **Downloads**.
 
 `./start.sh` manages yt-dlp inside `.venv`. After a successful update, it waits at least a day before checking again. Set `YTDLP_BIN` to use your own installation. If the dependencies are already installed and yt-dlp is on your path, run `npm start` or use `npm run dev` for development. Press `Ctrl+C` to stop Pull.
 
@@ -43,14 +43,25 @@ The selected connection covers analysis, media, subtitles, redirects, stream seg
 
 ## Set up Tailscale
 
-Open **Settings → Connection → Add Tailscale**. A receiving device gets a copy of a video. An exit node determines which device Pull uses to access the internet. Configure the two roles independently.
+Open **Settings → Tailscale**. When no API key is configured, **Connection → Add Tailscale** also takes you to the guide. Choose **Local setup without an API key** to discover local devices independently.
+
+### Sign in for the first time
+
+![First-time setup in Pull with sign-up links, key settings and a masked input field](docs/images/en/signin.png)
+
+1. Check that Pull has working internet access under **Connection** and save your selection. Pull never switches to direct access automatically during an outage.
+2. Choose **Create a Tailscale account** or **sign in**. The official page opens in your browser. If needed, install [Tailscale](https://tailscale.com/download) on the Pull server and your device and sign in with the same account.
+3. Click **Open key settings**. Under **API access tokens**, select **Generate access token**. Choose an expiry and copy the token immediately. If this option is missing, check the [required account permissions](https://tailscale.com/docs/reference/tailscale-api).
+4. Return to Pull and paste the token starting with `tskey-api-` in the masked **API key for Pull** field. Click **Connect account**. Pull checks access by requesting the device list and saves the key on the server only after verification. Clear your clipboard afterwards.
+
+Signing in to the website does not automatically pass an API key to Pull. **You do not need an additional auth key to connect your account.** An [auth key](https://tailscale.com/docs/reference/key-secret-management) lets you register individual devices. You can also sign in to Tailscale directly on those devices.
 
 ### View devices and register new hardware
 
 ![Account devices, approval status and one-time key setup](docs/images/en/account.png)
 
-1. Select the purpose of the connection. Local discovery also works without an API key.
-2. To list account devices and register new ones, save a [Tailscale API key](https://tailscale.com/docs/reference/tailscale-api) on a single line in `~/tail.txt` under the account running Pull. Alternatively, set `PULL_TAILSCALE_API_KEY_FILE` to the file path. Protect it with `chmod 600 ~/tail.txt`. Pull reads a regular file owned by the current user and rejects symbolic links. The web API needs a working internet connection selected in Pull.
+1. Open the setup guide. A receiving device gets a copy of a video. An exit node determines which device Pull uses to access the internet. Configure the two roles independently.
+2. If you have already signed in on your device, continue to local discovery.
 3. Expand **Register a new device with a one-time key** and confirm your choice. Your Tailscale account needs permission to create keys. Pull requests a [single-use auth key](https://tailscale.com/docs/features/access-control/auth-keys) valid for ten minutes. The API key stays on the server.
 4. Copy the one-time key. On your new mobile device, open Tailscale’s sign-in screen and choose **⋯ → Use an auth key**. For Linux, the guide offers a command that hides your input. Clear your clipboard and refresh the device list. If required, approve the new device in the Tailscale admin console.
 
@@ -65,13 +76,32 @@ Leaving the step clears the key from the dashboard’s memory. Unused keys remai
 
 Click **Search now → Test connection → Use selection**, then **Save settings**. Approval in your account is only the first step. Pull checks the local service and tests internet access through the proxy for outgoing connections. It leaves existing VPN services, system routes and tunnel configuration unchanged.
 
+### Remove devices and disconnect your account
+
+![Tailscale account controls and confirmation before removing a recipient](docs/images/en/devices.png)
+
+- **Remove → Remove from Pull** deletes the local association. Removing the active exit pauses downloads. Removing the selected recipient turns off sending. Choose **Add device** to set it up again. To [remove a device from the entire tailnet](https://tailscale.com/docs/features/access-control/device-management/how-to/remove), use the link to the Tailscale admin console.
+- **Change API key** replaces the existing key after verification. Pull stores a key entered in the dashboard in `~/.config/yt-dl-web/tailscale-account.json` with file permissions `0600`. Keep backups of this file private too.
+- **Disconnect account** deletes the key saved by Pull and disables automatic loading of an external key file. Existing files such as `~/tail.txt` stay intact. Use **Reconnect using file** to enable the file again. The local tunnel and registered devices remain connected. To revoke the API key itself, open [key settings](https://login.tailscale.com/admin/settings/keys).
+
 ## Browser profiles and cookies
 
 ![Independent sign-in options for YouTube and other platforms](docs/images/en/profiles.png)
 
 For **YouTube** and **Other platforms**, choose the server default, **Signed out**, an available cookie file or a detected browser profile. Pull looks for Chrome, Chromium, Brave, Edge, Vivaldi and Firefox profiles on the server. Profiles on a remote device used to open the dashboard are unavailable to the server.
 
-YouTube starts signed out by default. Using a browser profile for YouTube requires confirmation. For other platforms the startup script can select an existing session. Keep Netscape-format cookie files private and outside the repository. Pull keeps cookie contents out of the dashboard.
+Under **Settings → Sign-in**, choose a browser profile for each source you want to use, confirm access and save. Pull uses the selected profile directly and creates a private copy in the project folder. YouTube starts signed out by default.
+
+| Sign-in source | File | Sites included |
+| --- | --- | --- |
+| YouTube | `youtube-cookies.txt` | YouTube |
+| Other platforms | `cookies.txt` | TikTok, Instagram, Facebook, Twitch, Vimeo and SoundCloud |
+
+- Switching profiles updates only the corresponding copy. After signing in again in the same profile, save the **Sign-in** tab again to update `cookies.txt`. The button next to each file lets you create or refresh its copy at any time.
+- If no matching cookies are found, sign in to the site in the selected browser profile. Failed exports preserve the previous files and settings. The export uses the `yt-dlp` Python package installed locally by `start.sh`.
+- Select **Cookie file** to use a saved copy. **Signed out** or **Server default** removes the corresponding copy created by Pull. Switching profiles leaves custom files and paths configured through `PULL_YOUTUBE_COOKIES` or `YTDLP_COOKIES` untouched.
+
+Cookie files contain private session data. Keep them secret and never commit them to Git. Pull creates Netscape-format copies with file permissions `0600`. The dashboard only shows file status.
 
 ## Video and audio
 

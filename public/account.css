@@ -1,0 +1,79 @@
+#account-controls { overflow-wrap: anywhere; }
+#account-controls p { font-size: 13px; margin-block: 6px 0; }
+#account-controls strong { color: var(--text); font-weight: 610; font-size: 14px; }
+#account-controls .account-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 13px; }
+#account-controls button { min-height: 34px; font-size: 12px; }
+#account-controls button svg { width: 16px; }
+#account-controls h3 { margin-right: auto; }
+#account-state { display: flex; align-items: center; gap: 7px; color: #ceccd7; font-size: 12px; }
+#account-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #9998a9; }
+#account-state[data-state=connected]::before { background: #65e2aa; box-shadow: 0 0 0 4px #65e2aa13; }
+#account-state[data-state=checking]::before, #account-state[data-state=offline]::before { background: #ffbc83; }
+#account-controls #account-retry { min-height: 27px; gap: 5px; }
+#account-controls :is(#account-route, #account-confirmation, #account-external) {
+  border: 1px solid #3c3b48;
+  background: var(--field);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-block: 13px;
+}
+#account-controls #account-route { border-color: #66463d; background: #ff936e0b; }
+#account-controls #account-route-note { margin: 0; color: #ffc0a6; }
+#account-controls #account-connection { margin-bottom: -6px; }
+#account-external p { margin: 0 0 9px; }
+#account-actions, #account-confirmation .account-row { margin-top: 12px; }
+#account-controls #account-disconnect, #account-controls #account-disconnect-confirm { color: #ffa1aa; }
+#account-controls #account-disconnect-confirm { border-color: #693e48; background: #ff8a9312; }
+#account-controls #account-disconnect-confirm:hover { background: #ff8a9327; }
+#account-controls .account-steps { counter-reset: step; padding: 0; margin: 17px 0; list-style: none; }
+#account-controls .account-steps li { position: relative; padding-left: 37px; counter-increment: step; }
+#account-controls .account-steps li + li { margin-top: 15px; }
+#account-controls .account-steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -3px;
+  width: 25px;
+  line-height: 25px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 650;
+  text-align: center;
+  color: #ffb79d;
+  background: #ff936e19;
+}
+#account-controls .account-steps p { margin-top: 3px; }
+#account-controls .account-steps a { color: var(--accent); font-weight: 550; }
+#account-controls .account-steps a::after { content: '\a0↗'; font-size: 12px; }
+#account-controls .account-steps a:hover { color: #ffc3a9; text-decoration: underline; }
+#account-controls .account-steps b { color: #d7d6e0; font-weight: 550; }
+#account-controls .account-input { margin-top: 8px; gap: 10px; }
+#account-token {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #424150;
+  background: var(--field);
+}
+#account-controls #account-connect { min-height: 40px; background: var(--accent); color: var(--ink); border-color: transparent; font-size: 13px; }
+#account-controls #account-connect:hover:not(:disabled) { background: #ffab87; }
+#account-controls #account-token-hint { font-size: 12px; }
+#account-controls #account-message:not(:empty) { margin-top: 12px; }
+#account-guide { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 20px; }
+#account-guide > div { background: var(--field); border-radius: 12px; border: 1px solid #373642; padding: 15px; }
+#account-controls #account-guide p { font-size: 12px; }
+#account-controls #account-wizard { margin-top: 10px; font-size: 13px; text-align: left; }
+@media (max-width: 560px) {
+  #account-controls #account-token { flex-basis: 100%; font-size: 16px; }
+  #account-controls #account-connect { flex: 1; }
+  #account-guide { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+  #account-controls .account-steps li { padding-left: 32px; }
+  #account-controls p { font-size: 12px; }
+  #account-controls .account-row { gap: 7px 10px; }
+}
+@media (max-width: 405px) {
+  #account-controls h3 { flex-basis: 100%; }
+  #account-state { margin-right: auto; }
+}

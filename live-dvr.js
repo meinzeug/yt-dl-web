@@ -123,6 +123,7 @@ export async function downloadDvrClip(job, file) {
       for await (const chunk of response.body) {
         await output.writeFile(chunk);
         job.size += chunk.length;
+        job.rate?.update(job.size);
       }
       job.progress = 95 * (index + 1) / parts.length;
     }

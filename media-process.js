@@ -34,7 +34,9 @@ export function guardBinary() {
 export function spawnMedia(command, args, options = {}) {
   const settings = { detached: process.platform !== 'win32', ...options, env: mediaEnvironment() };
   const proxy = mediaProxy();
-  const local = (args.length === 2 && args[0] === '--ignore-config' && args[1] === '--version') || (command === 'ffmpeg' && args[0] === '-protocol_whitelist' && args[1] === 'file,crypto,data');
+  const local = (args.length === 2 && args[0] === '--ignore-config' && args[1] === '--version')
+    || (args.length === 2 && args[0] === '-I' && args[1] === fileURLToPath(new URL('./profile_cookies.py', import.meta.url)))
+    || (command === 'ffmpeg' && args[0] === '-protocol_whitelist' && args[1] === 'file,crypto,data');
   if (proxy === null && !local) throw new Error('Bitte wähle zuerst einen Internetzugang in den Einstellungen.');
   if (proxy) return spawn(guardBinary(), [new URL(proxy).port || '80', command, ...args], settings);
   return spawn(command, args, settings);

@@ -9,3 +9,6 @@ npm-debug.log*
 
 youtube-cookies.txt
 tail.txt
+tailscale-account.json
+
+.pull-cookies-*

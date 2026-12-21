@@ -92,6 +92,7 @@ export function initEnrollment(local) {
     canEnroll = false;
     forget();
     panel.open = false;
+    byId('wizard-account').hidden = true;
     list.replaceChildren();
     state.textContent = guide.textContent = '';
   }
@@ -108,10 +109,11 @@ export function initEnrollment(local) {
       if (controller.signal.aborted) return;
       if (!account.configured) {
         state.textContent = local(
-          'Für die optionale Geräteliste und Einmalschlüssel lege den API-Schlüssel auf dem Server in ~/tail.txt ab oder setze PULL_TAILSCALE_API_KEY_FILE.',
-          'For the optional device list and one-time keys, save your API key on the server in ~/tail.txt or set PULL_TAILSCALE_API_KEY_FILE.');
+          'Verbinde dein Tailscale-Konto für die Geräteliste und Einmalschlüssel.',
+          'Connect your Tailscale account to view devices and create one-time keys.');
       } else {
         if (!account.connected) throw new Error();
+        byId('wizard-account').hidden = true;
         list.replaceChildren(...account.devices.map(deviceRow));
         devices = new Set(account.devices.map(device => device.value));
         list.querySelector('.new-device')?.closest('li').scrollIntoView({ block: 'nearest' });
@@ -139,6 +141,7 @@ export function initEnrollment(local) {
       }
     }
     list.replaceChildren();
+    byId('wizard-account').hidden = false;
     guide.textContent = local('Du kannst mit der lokalen Suche fortfahren.', 'You can continue with local discovery.');
     canEnroll = false;
     controls();

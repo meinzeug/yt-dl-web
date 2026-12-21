@@ -3,7 +3,8 @@ import { spawnMedia, signalMedia, terminateMedia } from './media-process.js';
 import { listConnections } from './tailscale.js';
 import { TailscaleAccount, TailscaleError } from './tailscale-api.js';
 import { checkPhone, checkTunnel, Gateway, GatewayUnavailable } from './gateway.js';
-import { getBrowserProfileRoot, loginOptions, selectedAuthentication, validateLogin } from './profiles.js';
+import { getBrowserProfileRoot, loginOptions, profileSelector, selectedAuthentication, validateLogin } from './profiles.js';
+import { syncProfileCookies } from './profile-cookies.js';
 import { checkTransferTarget, listTransferTargets, sendToGalaxy } from './galaxy-transfer.js';
 import { mediaFetch, resetMediaConnections } from './media-fetch.js';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { captureLive } from './live-capture.js';
-import { loadLocalMediaProxy, mediaFormat, mediaProxy, mediaProxyError, OFFLINE_MESSAGE, onProxyFailure, routingSettings, saveRoutingMode, validPort } from './media-proxy.js';
+import { TransferRate } from './transfer-rate.js';
+import { forgetDevice, loadLocalMediaProxy, mediaFormat, mediaProxy, mediaProxyError, OFFLINE_MESSAGE, onProxyFailure, routingSettings, saveRoutingMode, validPort } from './media-proxy.js';
 import { browserThumbnail, sourceThumbnail, installYouTubeThumbnails } from './youtube-thumbnails.js';
 import { isYouTubeUrl, restriction, YouTubeGuard, YouTubePause } from './youtube-guard.js';
 import { liveAudioArgs } from './live-audio.js';
@@ -267,7 +269,8 @@ function serializeJob(job) {
     clipLabel: job.clip?.label || null,
     status: job.status,
     progress: job.progress,
-    speed: job.speed,
+    downloadedBytes: job.status === 'downloading' ? job.downloadedBytes : undefined,
+    speed: job.status === 'downloading' || job.status === 'recording' ? job.rate?.read() ?? null : 0,
     eta: job.eta,
     size: job.size,
     error: job.error,
@@ -466,7 +469,7 @@ function buildDownloadArgs(job, outputTemplate, { includeClip = true } = {}) {
     '--no-playlist',
     '--no-warnings',
     '--windows-filenames',
-    '--progress-template',
+    '--progress', '--progress-template',
     'download:__YTDL_PROGRESS__%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s',
     '--print',
     'after_move:__YTDL_FILE__%(filepath)s',
@@ -557,15 +560,20 @@ function parseProgressLine(job, line) {
   if (markerIndex === -1) return;
   const fields = line.slice(markerIndex + marker.length).trim().split('|');
   const percent = Number.parseFloat(fields[0]?.replace('%', '').trim());
-  const downloaded = Number(fields[1]) || 0;
+  const downloaded = Number(fields[1]);
   const total = Number(fields[2]) || Number(fields[3]) || 0;
   const speed = Number(fields[4]) || 0;
   const eta = Number(fields[5]);
 
   job.status = 'downloading';
   job.progress = Number.isFinite(percent) ? Math.min(99.5, Math.max(job.progress, percent)) : job.progress;
-  job.size = Math.max(job.size || 0, total, downloaded);
-  job.speed = speed;
+  job.size = Math.max(job.size || 0, total, downloaded || 0);
+  // A total or estimated file size is not a received-byte counter.
+  job.rate.update(downloaded, speed);
+  if (Number.isFinite(downloaded)) {
+    job.downloadedBytes = downloaded;
+    job.lastProgressAt = performance.now();
+  }
   job.eta = Number.isFinite(eta) ? eta : null;
 }
 
@@ -588,6 +596,7 @@ async function runDownload(job) {
   if (job.status === 'cancelled') return;
   if (job.connectionLost) throw new GatewayUnavailable();
   if (job.live || job.liveClip) {
+    if (!job.clipInput) job.rate = new TransferRate();
     const file = await runLiveJob(job, jobDirectory);
     if (job.status !== 'cancelled') await completeDownload(job, file);
     return;
@@ -643,7 +652,7 @@ async function completeDownload(job, finalPath) {
   if (job.status === 'cancelled') return;
   const completed = {
     filePath: finalPath, size: stat.size, status: 'complete', progress: 100,
-    speed: 0, eta: 0, finishedAt: new Date().toISOString()
+    eta: 0, finishedAt: new Date().toISOString()
   };
   // Publish completion only after the restart metadata has reached disk.
   try {
@@ -698,22 +707,23 @@ function runYtDlpDownload(job, args) {
     job.status = 'downloading';
     let stderr = '';
     let reportedFile = '';
-    let lastMeasuredSize = 0;
-    let lastMeasuredAt = Date.now();
+    job.rate = new TransferRate();
+    job.lastProgressAt = -Infinity;
+    job.downloadedBytes = undefined;
     const sizeMonitor = setInterval(async () => {
       try {
         const jobDirectory = path.join(DOWNLOAD_ROOT, job.id);
         const files = await fs.readdir(jobDirectory);
         const stats = await Promise.all(files.map((file) => fs.stat(path.join(jobDirectory, file))));
         const currentSize = stats.reduce((total, stat) => total + stat.size, 0);
-        const now = Date.now();
-        const elapsedSeconds = (now - lastMeasuredAt) / 1000;
-        if (currentSize > lastMeasuredSize && elapsedSeconds > 0) {
-          job.speed = (currentSize - lastMeasuredSize) / elapsedSeconds;
+        if (job.process !== child || job.status !== 'downloading') return;
+        // Prefer yt-dlp while it reports progress. Its counter is per track,
+        // whereas the directory can contain several audio/video files.
+        if (performance.now() - job.lastProgressAt >= 2000 && job.rate) {
+          job.rate.update(currentSize, null, 'disk');
+          job.downloadedBytes = currentSize;
         }
         job.size = Math.max(job.size || 0, currentSize);
-        lastMeasuredSize = currentSize;
-        lastMeasuredAt = now;
       } catch {
         // Die Ausgabedatei wird möglicherweise gerade umbenannt oder entfernt.
       }
@@ -722,17 +732,18 @@ function runYtDlpDownload(job, args) {
 
     const finish = (callback) => {
       clearInterval(sizeMonitor);
+      job.rate = null;
       callback();
     };
 
     const handleLine = (line) => {
+      if (job.status === 'cancelled' || job.process !== child || !job.rate) return;
       parseProgressLine(job, line);
       const fileMarkerIndex = line.indexOf('__YTDL_FILE__');
       if (fileMarkerIndex !== -1) {
         reportedFile = line.slice(fileMarkerIndex + '__YTDL_FILE__'.length).trim();
         job.status = 'processing';
         job.progress = Math.max(job.progress, 99.5);
-        job.speed = 0;
         job.eta = null;
       }
     };
@@ -784,7 +795,6 @@ function runFfmpegForJob(job, args) {
     job.process = child;
     job.status = 'processing';
     job.progress = 99.5;
-    job.speed = 0;
     job.eta = null;
     let stderr = '';
 
@@ -836,7 +846,7 @@ async function trimLocalClip(job, inputPath) {
 
 function enqueue(options) {
   const job = {
-    id: randomUUID(), status: 'queued', progress: 0, speed: 0, eta: null, size: 0,
+    id: randomUUID(), status: 'queued', progress: 0, eta: null, size: 0,
     error: null, filePath: null, process: null, createdAt: new Date().toISOString(),
     finishedAt: null, elapsedSeconds: 0, live: false, ...options
   };
@@ -877,6 +887,7 @@ function processQueue() {
         }
       })
       .finally(async () => {
+        job.rate = null;
         job.process = null;
         if (!job.clipInput) routeUsers--;
         if (job.liveClip || (job.live && job.status === 'complete')) {
@@ -894,14 +905,15 @@ function processQueue() {
 
 async function routeDetails() {
   const snapshot = routingSettings();
-  const { pinned, transferTarget, proxyPort, auth, connections, connectionId } = snapshot;
-  const [status, targets] = await Promise.all([
+  const { pinned, galaxyHidden, transferTarget, proxyPort, auth, connections, connectionId, savedTargets } = snapshot;
+  const [status, discovered] = await Promise.all([
     gateway.refresh(), listTransferTargets().catch(() => [])
   ]);
   if (snapshot !== routingSettings()) return routeDetails();
+  const targets = discovered.filter(item => !snapshot.hiddenTargets.includes(item.value));
   const target = targets.find(item => item.value === transferTarget);
-  const builtin = pinned && !transferTarget;
-  return { ...status, pinned, proxyPort, transferTarget, auth, ...loginOptions(), targets,
+  const builtin = pinned && !galaxyHidden && !transferTarget;
+  return { ...status, pinned, galaxyHidden, proxyPort, transferTarget, auth, ...loginOptions(), targets, savedTargets,
     connections, connectionId, connectionName: connections.find(item => item.value === connectionId)?.label || '',
     deviceName: builtin ? 'Galaxy A52' : target?.label || '', canSend: builtin || Boolean(target) };
 }
@@ -926,13 +938,28 @@ async function tailnetResponse(response, action) {
 app.get('/api/tailscale/account', localJson, (_request, response) =>
   tailnetResponse(response, () => tailnet.account(withRoute)));
 
-app.post('/api/tailscale/enroll', localJson, (request, response) => {
+function confirmLocalAction(request, response, next) {
   if (request.body?.confirm !== true || request.get('origin') !== 'http://' + request.get('host')
       || request.get('sec-fetch-site') !== 'same-origin') {
-    return response.status(403).json({ error: 'Bestätige die Geräteanmeldung im lokalen Dashboard.' });
+    return response.status(403).json({ error: 'Bestätige diese Aktion im lokalen Dashboard.' });
   }
-  return tailnetResponse(response, () => tailnet.enroll(withRoute));
+  next();
+}
+
+app.get('/api/tailscale/state', localJson, (_request, response) =>
+  tailnetResponse(response, () => tailnet.state()));
+
+app.post('/api/tailscale/connect', localJson, confirmLocalAction, (request, response) => {
+  const key = request.body.key;
+  delete request.body.key;
+  return tailnetResponse(response, () => tailnet.connect(withRoute, key));
 });
+
+app.post('/api/tailscale/disconnect', localJson, confirmLocalAction, (_request, response) =>
+  tailnetResponse(response, () => tailnet.disconnect()));
+
+app.post('/api/tailscale/enroll', localJson, confirmLocalAction, (_request, response) =>
+  tailnetResponse(response, () => tailnet.enroll(withRoute)));
 
 app.get('/api/tailscale', localJson, async (_request, response) => {
   const [connections, targets] = await Promise.all([listConnections(), listTransferTargets().catch(() => [])]);
@@ -976,15 +1003,53 @@ app.post('/api/tailscale/check', localJson, async (request, response) => {
   } finally { checking = false; }
 });
 
+function refreshRoute(previous) {
+  if (routingSettings().transferTarget !== previous.transferTarget) {
+    for (const job of jobs.values()) delete job.galaxyTransfer;
+  }
+  // Old extractors and signed playback URLs can be bound to the previous IP.
+  authSessions.clear();
+  preferredAuthenticationArgs = null;
+  tailnet.reset();
+  resetMediaConnections();
+  gateway.reset();
+}
+
 let savingRoute = false;
-app.put('/api/routing', localJson, async (request, response) => {
+async function updateRouting(request, response, refreshGroup = null) {
   if (savingRoute) return response.status(409).json({ error: 'Die Einstellungen werden gerade gespeichert.' });
   savingRoute = true;
   try {
     const current = routingSettings();
-    const { mode, confirmDirect, confirmYouTube, connectionId, auth = current.auth,
+    const busy = () => hasExternalWork() || transfers.size || shuttingDown;
+    const ensureIdle = () => {
+      if (busy()) throw new Error('Warte, bis die laufenden Analysen und Downloads abgeschlossen sind.', { cause: 'busy' });
+    };
+    ensureIdle();
+    if (refreshGroup) {
+      const choice = current.auth[refreshGroup];
+      if (request.body.profile !== choice) throw new Error('Das gewählte Browserprofil ist nicht verfügbar.');
+      await syncProfileCookies({ [refreshGroup]: profileSelector(choice) }, { refresh: true, ensureIdle });
+      return response.set('Cache-Control', 'no-store').json(loginOptions());
+    }
+    if (request.method === 'DELETE') {
+      const { kind, value } = request.body;
+      const missing = () => response.status(404).json({ error: 'Das Gerät wurde nicht gefunden. Öffne die Einstellungen erneut.' });
+      if (kind === 'target' && value !== current.transferTarget && !current.savedTargets.some(item => item.value === value)) {
+        const targets = await listTransferTargets().catch(() => []);
+        if (!targets.some(item => item.value === value)) return missing();
+      }
+      ensureIdle();
+      if (!forgetDevice(kind, value)) return missing();
+      if (current.mode !== routingSettings().mode) refreshRoute(current);
+      else if (current.transferTarget !== routingSettings().transferTarget) {
+        for (const job of jobs.values()) delete job.galaxyTransfer;
+      }
+      return response.set('Cache-Control', 'no-store').json(await routeDetails());
+    }
+    const { mode, confirmDirect, confirmYouTube, confirmOther, connectionId, auth = current.auth,
       proxyPort = current.proxyPort, transferTarget = current.transferTarget } = request.body || {};
-    const chosen = validateLogin(auth, confirmYouTube);
+    const chosen = validateLogin(auth, confirmYouTube, confirmOther);
     if (proxyPort !== null && !validPort(proxyPort)) throw new Error('Ungültiger Internetzugang oder Proxy-Port.');
     if (mode === 'tailscale' && (!connectionId || connectionId === 'galaxy')) throw new Error(unavailableExit);
     const connection = mode === 'tailscale' ? await verifyConnection(connectionId) : null;
@@ -992,31 +1057,41 @@ app.put('/api/routing', localJson, async (request, response) => {
         || (current.pinned && mode === 'galaxy' && proxyPort !== 17853)) {
       throw new Error('Die Netzwerkeinstellungen sind ungültig.');
     }
-    if (transferTarget !== current.transferTarget && transferTarget !== '') {
+    let target;
+    if (current.galaxyHidden && (mode === 'galaxy' || transferTarget === '')) {
+      if (mode === 'galaxy') await verifyConnection('galaxy');
+      if (transferTarget === '') await checkTransferTarget();
+    }
+    if (transferTarget !== current.transferTarget && transferTarget !== '' && !(current.pinned && transferTarget === 'off')) {
       const targets = await listTransferTargets().catch(() => []);
-      if (!targets.some(item => item.value === transferTarget)) throw new Error('Das gewählte Tailscale-Gerät ist nicht verfügbar.');
+      target = targets.find(item => item.value === transferTarget);
+      if (!target) throw new Error('Das gewählte Tailscale-Gerät ist nicht verfügbar.');
     }
-    if (hasExternalWork() || transfers.size || shuttingDown) {
-      return response.status(409).json({ error: 'Warte, bis die laufenden Analysen und Downloads abgeschlossen sind.' });
+    const changes = {};
+    for (const [group, choice] of Object.entries(chosen)) {
+      if (choice === current.auth[group] || choice === 'cookies') continue;
+      changes[group] = ['none', 'default'].includes(choice) ? null : profileSelector(choice);
     }
-    saveRoutingMode(mode, confirmDirect, { proxyPort, auth: chosen, transferTarget, connection });
-    if (transferTarget !== current.transferTarget) {
-      for (const job of jobs.values()) delete job.galaxyTransfer;
-    }
-    // Old extractors and signed playback URLs can be bound to the previous IP.
-    authSessions.clear();
-    preferredAuthenticationArgs = null;
-    tailnet.reset();
-    resetMediaConnections();
-    gateway.reset();
+    await syncProfileCookies(changes, {
+      ensureIdle,
+      commit: () => saveRoutingMode(mode, confirmDirect, { proxyPort, auth: chosen, transferTarget, connection, target })
+    });
+    refreshRoute(current);
     response.set('Cache-Control', 'no-store').json(await routeDetails());
   } catch (error) {
+    if (error.cause === 'busy') return response.status(409).json({ error: error.message });
     if (error.code) return response.status(500).json({ error: 'Die Einstellung konnte nicht gespeichert werden. Die bisherige Verbindung bleibt aktiv.' });
     response.status(400).json({ error: error.message });
   } finally {
     savingRoute = false;
   }
-});
+}
+
+app.put('/api/routing', localJson, (req, res) => updateRouting(req, res));
+app.delete('/api/tailscale/devices', localJson, confirmLocalAction, (req, res) => updateRouting(req, res));
+for (const group of ['youtube', 'other']) {
+  app.post('/api/' + group + '-cookies', localJson, confirmLocalAction, (req, res) => updateRouting(req, res, group));
+}
 
 app.post('/api/downloads/:id/galaxy', localJson, (request, response) => {
   const job = jobs.get(request.params.id);
@@ -1030,8 +1105,10 @@ app.post('/api/downloads/:id/galaxy', localJson, (request, response) => {
   if (job.galaxyTransfer?.status === 'sent' && request.body?.confirmResend !== true) {
     return response.status(409).json({ error: 'Dieses Video wurde bereits gesendet. Bitte bestätige den erneuten Versand.' });
   }
-  const { pinned, transferTarget } = routingSettings();
-  if (!pinned && !transferTarget) return response.status(409).json({ error: 'Wähle zuerst ein Tailscale-Gerät in den Einstellungen.' });
+  const { pinned, galaxyHidden, transferTarget } = routingSettings();
+  if (transferTarget === 'off' || ((!pinned || galaxyHidden) && !transferTarget)) {
+    return response.status(409).json({ error: 'Wähle zuerst ein Tailscale-Gerät in den Einstellungen.' });
+  }
   job.galaxyTransfer = { status: 'sending' };
   const transfer = (pinned && !transferTarget ? checkPhone() : Promise.resolve(true)).then(ok => {
     if (!ok) throw new Error('Das Galaxy A52 ist für die Übertragung gerade nicht erreichbar.');

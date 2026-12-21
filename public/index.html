@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/styles.css">
     <link rel="stylesheet" href="/studio.css">
     <link rel="stylesheet" href="/preferences.css">
+    <link rel="stylesheet" href="/account.css">
     <script src="/vendor/hls.js" defer></script>
     <script type="module" src="/app.js"></script>
   </head>
@@ -312,6 +313,7 @@
         </div>
         <div class="preferences-tabs" role="tablist" aria-labelledby="settings-heading">
           <button type="button" role="tab" id="tab-connection" aria-controls="panel-connection" aria-selected="true"><svg aria-hidden="true"><use href="/icons.svg#live"/></svg><span data-en="Connection">Verbindung</span></button>
+          <button type="button" role="tab" id="tab-tailscale" aria-controls="panel-tailscale" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="/icons.svg#link"/></svg>Tailscale</button>
           <button type="button" role="tab" id="tab-auth" aria-controls="panel-auth" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="M11.5 11.5 20 3l2 2m-5 1 2.5 2.5"/></svg><span data-en="Sign-in">Anmeldung</span></button>
           <button type="button" role="tab" id="tab-downloads" aria-controls="panel-downloads" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="/icons.svg#download"/></svg>Downloads</button>
         </div>
@@ -370,7 +372,25 @@
                 <span class="sr-only" data-en="Receiving device">Empfängergerät</span>
                 <select id="transfer-target" aria-describedby="target-hint"></select>
               </label>
+              <button type="button" id="manage-devices" class="text-button" data-en="Manage Tailscale account and devices">Tailscale-Konto und Geräte verwalten</button>
             </div>
+          </div>
+          <div id="panel-tailscale" role="tabpanel" aria-labelledby="tab-tailscale" hidden>
+            <div id="account-controls"></div>
+            <section id="device-manager" class="preferences-group" aria-labelledby="device-heading">
+              <div class="row-title">
+                <h3 id="device-heading" tabindex="-1" data-en="Devices in Pull">Geräte in Pull</h3>
+                <button type="button" class="text-button" id="device-add"><svg aria-hidden="true"><use href="/icons.svg#plus"/></svg><span data-en="Add device">Gerät hinzufügen</span></button>
+              </div>
+              <p id="device-hint"></p>
+              <ul id="device-list"></ul>
+              <p id="device-result" role="status"></p>
+              <details id="device-admin">
+                <summary data-en="Remove a device from the entire tailnet">Gerät aus dem gesamten Tailnet entfernen</summary>
+                <p data-en="In the Tailscale admin console, find the device, choose ⋯ → Remove and confirm. This disconnects it from the entire network. Keep the device used for remote access connected.">Wähle in der Tailscale-Verwaltung beim betreffenden Gerät „⋯ → Remove“ und bestätige. Dadurch verliert das Gerät den Zugang zum gesamten Netzwerk. Lass das Gerät für deinen Fernzugriff verbunden.</p>
+                <a class="text-button" href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer" data-en="Open Tailscale devices ↗">Tailscale-Geräte öffnen ↗</a>
+              </details>
+            </section>
           </div>
           <div id="panel-auth" role="tabpanel" aria-labelledby="tab-auth" hidden>
             <h3 data-en="Sign-in sources">Anmeldequellen</h3>
@@ -379,15 +399,32 @@
               <label>YouTube<select id="auth-youtube" disabled></select></label>
               <label><span data-en="Other platforms">Andere Plattformen</span><select id="auth-other" disabled></select></label>
             </div>
-            <label id="profile-consent" hidden>
+            <label id="profile-consent" class="profile-consent" hidden>
               <input id="confirm-youtube" type="checkbox">
-              <span data-en="I allow Pull to use cookies from this browser profile for YouTube.">Ich erlaube Pull, die Cookies dieses Browserprofils für YouTube zu verwenden.</span>
+              <span id="profile-consent-text"></span>
+            </label>
+            <label id="other-profile-consent" class="profile-consent" hidden>
+              <input id="confirm-other" type="checkbox">
+              <span></span>
             </label>
             <div class="preferences-group">
               <h3 data-en="Cookie files">Cookie-Dateien</h3>
-              <p data-en="To use a file, place it in the Pull project folder and reopen Settings. Use the Netscape cookie format and keep these files private.">Lege die Datei im Netscape-Format im Pull-Projektordner ab und öffne die Einstellungen erneut. Halte diese Dateien privat.</p>
-              <div class="cookie-source"><code>youtube-cookies.txt</code><span id="cookie-youtube"></span></div>
-              <div class="cookie-source"><code>cookies.txt</code><span id="cookie-other"></span></div>
+              <p data-en="Pull uses the selected profiles directly. When you save a profile, Pull creates or updates its copy in the project folder.">Pull nutzt die gewählten Profile direkt. Beim Speichern eines Profils erstellt oder aktualisiert Pull die Kopie im Projektordner.</p>
+              <div class="cookie-source">
+                <div><code id="cookie-youtube-name">youtube-cookies.txt</code><span id="cookie-youtube" role="status"></span></div>
+                <p id="cookie-youtube-hint"></p>
+                <button type="button" class="quiet" id="refresh-youtube-cookies" aria-describedby="cookie-youtube-hint" hidden>
+                  <svg aria-hidden="true"><use href="/icons.svg#refresh"/></svg><span></span>
+                </button>
+              </div>
+              <div class="cookie-source">
+                <div><code id="cookie-other-name">cookies.txt</code><span id="cookie-other" role="status"></span></div>
+                <p id="cookie-other-hint"></p>
+                <button type="button" class="quiet" id="refresh-other-cookies" aria-describedby="cookie-other-hint" hidden>
+                  <svg aria-hidden="true"><use href="/icons.svg#refresh"/></svg><span></span>
+                </button>
+              </div>
+              <p class="cookie-note" data-en="Keep these files private. Use Netscape format for your own files.">Halte diese Dateien privat. Verwende für eigene Dateien das Netscape-Format.</p>
             </div>
           </div>
           <div id="panel-downloads" role="tabpanel" aria-labelledby="tab-downloads" hidden>
@@ -442,6 +479,7 @@
                 <button type="button" class="text-button" id="tailnet-refresh"><svg aria-hidden="true"><use href="/icons.svg#refresh"/></svg><span data-en="Refresh">Aktualisieren</span></button>
               </div>
               <p id="tailnet-state" role="status"></p>
+              <button type="button" class="text-button" id="wizard-account" hidden data-en="Sign in and connect your account">Anmelden und Konto verbinden</button>
               <ul id="tailnet-devices"></ul>
               <p id="tailnet-guide"></p>
               <details id="enroll-panel" hidden>
@@ -556,6 +594,7 @@
             <div class="studio-clock">
               <span id="studio-status" role="status"></span>
               <strong id="studio-time">00:00:00</strong>
+              <small id="studio-speed" title="Downloadgeschwindigkeit" hidden></small>
             </div>
             <button type="button" id="studio-cancel">Abbrechen</button>
             <button type="button" id="studio-stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>Stoppen &amp; speichern</button>

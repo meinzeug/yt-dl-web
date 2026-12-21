@@ -9,7 +9,7 @@
     "start": "node server.js",
     "easy": "./start.sh",
     "dev": "node --watch server.js",
-    "check": "node --check server.js && node --check gateway.js && node --check tailscale.js && node --check tailscale-local.js && node --check tailscale-api.js && node --check public/enrollment.js && node --check profiles.js && node --check setup.js && node --check public/i18n.js && node --check public/preferences.js && node --check media-process.js && node --check galaxy-transfer.js && node --check public/galaxy.js && node --check youtube-guard.js && node --check media-proxy.js && node --check media-fetch.js && node --check youtube-thumbnails.js && node --check library.js && node --check live-capture.js && node --check live-dvr.js && node --check public/media.js && node --check public/app.js && node --check public/studio.js",
+    "check": "node --check server.js && node --check transfer-rate.js && node --check gateway.js && node --check tailscale.js && node --check tailscale-local.js && node --check tailscale-api.js && node --check public/enrollment.js && node --check profiles.js && node --check profile-cookies.js && node --check setup.js && node --check public/i18n.js && node --check public/preferences.js && node --check public/account.js && node --check public/devices.js && node --check media-process.js && node --check galaxy-transfer.js && node --check public/galaxy.js && node --check youtube-guard.js && node --check media-proxy.js && node --check media-fetch.js && node --check youtube-thumbnails.js && node --check library.js && node --check live-capture.js && node --check live-dvr.js && node --check public/media.js && node --check public/app.js && node --check public/studio.js",
     "test": "node --test"
   },
   "engines": {

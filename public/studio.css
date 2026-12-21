@@ -67,6 +67,7 @@ html:has(#studio[open]) { overflow: hidden; }
 #studio-status::before, #studio-view::before { content: ''; height: 7px; width: 7px; border-radius: 50%; background: currentColor; }
 #studio[data-phase=recording] #studio-status, #studio[data-phase=error] #studio-status { color: var(--red); }
 #studio[data-phase=complete] #studio-status { color: var(--accent); }
+#studio-speed { color: var(--secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 #studio-time { font: 600 23px/1 var(--time); letter-spacing: -.045em; }
 #studio :is(#studio-stop,#studio-save,#studio-export) { height: 46px; border: 0; font-size: 13px; font-weight: 750; padding: 0 18px; background: var(--accent); color: var(--ink); }
 #studio #studio-stop { background: var(--red); color: #220910; }

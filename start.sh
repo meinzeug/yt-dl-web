@@ -101,10 +101,11 @@ if [[ -z "${YTDLP_BIN:-}" ]] && command -v python3 >/dev/null 2>&1; then
 fi
 command -v "${YTDLP_BIN:-yt-dlp}" >/dev/null 2>&1 || fail "yt-dlp konnte nicht eingerichtet werden. Bitte Internetverbindung prüfen."
 
-# Diese automatische Auswahl gilt nur für andere Plattformen. Für YouTube
-# lässt der Server ausschließlich die separat angegebene Cookie-Datei zu.
+# Eine von Pull erzeugte Kopie gehört zum bestätigten Profil. Sie darf beim
+# Neustart weder zur externen Vorgabe werden noch eine Abmeldung überdauern.
 if [[ -z "${YTDLP_COOKIES:-}" && -z "${YTDLP_COOKIES_FROM_BROWSER:-}" ]]; then
-  if [[ -f "$SCRIPT_DIR/cookies.txt" ]]; then
+  if [[ -f "$SCRIPT_DIR/cookies.txt" ]] && node --input-type=module -e \
+      "import { cookieState } from './profile-cookies.js'; process.exitCode = cookieState('other') === 'manual' ? 0 : 1"; then
     export YTDLP_COOKIES="$SCRIPT_DIR/cookies.txt"
     COOKIE_SOURCE="cookies.txt"
   elif command -v google-chrome >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1; then

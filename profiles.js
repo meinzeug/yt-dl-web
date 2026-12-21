@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { routingSettings } from './media-proxy.js';
+import { cookiePath, cookieState } from './profile-cookies.js';
 
-const project = dirname(fileURLToPath(import.meta.url));
 const chromium = [
   ['chrome', 'Chrome', 'google-chrome', 'Google/Chrome', 'Google/Chrome/User Data'],
   ['chromium', 'Chromium', 'chromium', 'Chromium', 'Chromium/User Data'],
@@ -62,22 +61,17 @@ function availableProfiles() {
   return profiles;
 }
 
-function cookiePath(group) {
-  return group === 'youtube'
-    ? resolve(process.env.PULL_YOUTUBE_COOKIES || join(project, 'youtube-cookies.txt'))
-    : resolve(process.env.YTDLP_COOKIES || join(project, 'cookies.txt'));
-}
-
 export function loginOptions() {
   return {
     profiles: availableProfiles().map(({ value, label }) => ({ value, label })),
     cookies: { youtube: fileExists(cookiePath('youtube')), other: fileExists(cookiePath('other')) },
+    youtubeCookieState: cookieState('youtube'), otherCookieState: cookieState('other'),
     authDefaults: { youtube: process.env.PULL_YOUTUBE_COOKIES ? 'cookies' : 'none',
       other: process.env.YTDLP_COOKIES ? 'cookies' : process.env.YTDLP_COOKIES_FROM_BROWSER ? 'auto' : 'none' }
   };
 }
 
-export function validateLogin(auth, confirmYouTube) {
+export function validateLogin(auth, confirmYouTube, confirmOther) {
   const previous = routingSettings().auth;
   const result = {};
   const options = loginOptions();
@@ -88,12 +82,19 @@ export function validateLogin(auth, confirmYouTube) {
         if (!options.cookies[group]) throw new Error('Die gewählte Cookie-Datei ist nicht verfügbar.');
       } else {
         if (!options.profiles.some(item => item.value === choice)) throw new Error('Das gewählte Browserprofil ist nicht verfügbar.');
+        if (group === 'other' && confirmOther !== true) throw new Error('Bitte bestätige den Profilzugriff für andere Plattformen.');
         if (group === 'youtube' && confirmYouTube !== true) throw new Error('Bitte bestätige den Profilzugriff für YouTube.');
       }
     }
     result[group] = choice;
   }
   return result;
+}
+
+export function profileSelector(choice) {
+  const selected = availableProfiles().find(item => item.value === choice);
+  if (!selected) throw new Error('Das gewählte Browserprofil ist nicht verfügbar.');
+  return selected.selector;
 }
 
 export function selectedAuthentication(group) {
@@ -105,7 +106,5 @@ export function selectedAuthentication(group) {
     if (!fileExists(file)) throw new Error('Die gewählte Cookie-Datei ist nicht verfügbar.');
     return ['--cookies', file];
   }
-  const selected = availableProfiles().find(item => item.value === choice);
-  if (!selected) throw new Error('Das gewählte Browserprofil ist nicht verfügbar.');
-  return ['--cookies-from-browser', selected.selector];
+  return ['--cookies-from-browser', profileSelector(choice)];
 }

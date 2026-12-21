@@ -46,6 +46,25 @@ export function formatBytes(bytes) {
   return `${getLanguage() === 'de' ? amount.replace('.', ',') : amount} ${units[index]}`;
 }
 
+export function formatSpeed(bytesPerSecond) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond < 0) return '— MB/s';
+  if (!bytesPerSecond) return '0 B/s';
+  return formatBytes(Math.max(1, bytesPerSecond)) + '/s';
+}
+
+export function downloadDetails(job) {
+  const received = job.downloadedBytes ?? job.size;
+  const size = received ? formatBytes(received) : '';
+  const speed = formatSpeed(job.speed);
+  if (job.liveClip || !job.progress) {
+    const progress = size ? t('{size} geladen', { size }) : job.liveClip ? t('Ausschnitt wird geladen') : t('Download läuft');
+    const details = [progress, speed].join(' · ');
+    return job.clipLabel && !job.liveClip ? t('{progress} · Ausschnitt wird erstellt', { progress: details }) : details;
+  }
+  const amount = size && received < job.size ? size + ' / ' + formatBytes(job.size) : size;
+  return [amount, speed, job.eta > 0 ? formatEta(job.eta) : ''].filter(Boolean).join(' · ');
+}
+
 export function formatEta(seconds) {
   if (seconds == null || !Number.isFinite(Number(seconds)) || seconds < 0) return t('Berechne…');
   if (seconds === 0) return t('Fertig');

@@ -6,8 +6,10 @@ import { join } from 'node:path';
 export const GALAXY_PROXY = 'http://127.0.0.1:17853';
 export const OFFLINE_MESSAGE = 'Downloads wegen fehlender VPN-Verbindung pausiert.';
 const defaults = { mode: 'unconfigured', connections: [], connectionId: '', pinned: false, proxyPort: null, transferTarget: '',
+  galaxyHidden: false, savedTargets: [], hiddenTargets: [],
   auth: { youtube: 'default', other: 'default' } };
 let settings = defaults;
+const isDevice = id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 
 function configPath(name) {
   return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'yt-dl-web', name);
@@ -59,14 +61,23 @@ export function loadLocalMediaProxy() {
       .map(({ value, proxyPort, label }) => ({ value, proxyPort, label: label.slice(0, 100) })) : [];
     const selected = saved.mode === 'tailscale' && connections.find(item => item.value === saved.connectionId);
     const auth = saved.auth || {};
-    const invalidSaved = (saved.mode === 'tailscale' && !selected) || (saved.mode === 'proxy' && !custom)
-      || (saved.mode === 'galaxy' && !pinned);
+    const galaxyHidden = pinned && saved.galaxyHidden === true;
+    const hiddenTargets = Array.isArray(saved.hiddenTargets) ? saved.hiddenTargets.filter(isDevice) : [];
+    const savedTargets = Array.isArray(saved.savedTargets) ? saved.savedTargets
+      .filter(item => isDevice(item?.value) && !hiddenTargets.includes(item.value) && typeof item.label === 'string')
+      .map(({ value, label }) => ({ value, label: label.slice(0, 100) })) : [];
+    const target = isDevice(saved.transferTarget) && !hiddenTargets.includes(saved.transferTarget)
+      ? saved.transferTarget : pinned && (galaxyHidden || saved.transferTarget === 'off') ? 'off' : '';
+    // Explicitly removing the active exit must survive an environment default
+    // or an installed gateway being rediscovered after a restart.
+    const paused = saved.mode === 'unconfigured' || (saved.mode === 'tailscale' && !selected)
+      || (saved.mode === 'proxy' && !custom) || (saved.mode === 'galaxy' && (!pinned || galaxyHidden));
     settings = {
       ...settings,
       connections, connectionId: selected?.value || '',
-      mode: invalidSaved ? 'unconfigured' : direct ? 'normal' : selected ? 'tailscale' : custom && saved.mode === 'proxy' ? 'proxy' : settings.mode,
-      proxyPort: invalidSaved ? null : selected?.proxyPort || (custom ? saved.proxyPort : settings.proxyPort),
-      transferTarget: /^[a-f0-9]{64}$/.test(saved.transferTarget) ? saved.transferTarget : '',
+      mode: paused ? 'unconfigured' : direct ? 'normal' : selected ? 'tailscale' : custom && saved.mode === 'proxy' ? 'proxy' : settings.mode,
+      proxyPort: paused ? null : selected?.proxyPort || (custom ? saved.proxyPort : settings.proxyPort),
+      transferTarget: target, hiddenTargets, savedTargets, galaxyHidden,
       auth: { youtube: auth.youtube || 'default', other: auth.other || 'default' }
     };
   }
@@ -88,17 +99,53 @@ export function saveRoutingMode(mode, confirmDirect, changes = {}) {
       && !(mode === 'unconfigured' && settings.mode === mode)) {
     throw new Error('Ungültiger Internetzugang oder Proxy-Port.');
   }
-  const next = { mode, proxyPort, auth: changes.auth || settings.auth,
-    connections: settings.connections, connectionId: known ? connection.value : '',
-    transferTarget: changes.transferTarget ?? settings.transferTarget };
+  const transferTarget = changes.transferTarget ?? settings.transferTarget;
+  const next = { ...settings, mode, proxyPort: mode === 'unconfigured' ? null : proxyPort,
+    auth: changes.auth || settings.auth, connectionId: known ? connection.value : '', transferTarget };
+  if (mode === 'galaxy' || (pinned && transferTarget === '')) next.galaxyHidden = false;
+  if (changes.target && changes.target.value === transferTarget) {
+    const { value, label } = changes.target;
+    next.savedTargets = [...settings.savedTargets.filter(item => item.value !== value), { value, label }];
+    next.hiddenTargets = settings.hiddenTargets.filter(id => id !== value);
+  }
   if (known) {
     const { value, label } = connection;
     next.connections = [...settings.connections.filter(item => item.value !== value), { value, label, proxyPort }];
   }
+  persist(next);
+}
+
+// Only forget the local association. Discovery still sees the device, so the
+// user can deliberately add it back through the wizard, including after reboot.
+export function forgetDevice(kind, value) {
+  const next = { ...settings };
+  if (kind === 'galaxy') {
+    if (!settings.pinned || settings.galaxyHidden || value !== 'galaxy') return false;
+    next.galaxyHidden = true;
+    if (!next.transferTarget) next.transferTarget = 'off';
+  } else if (kind === 'connection') {
+    next.connections = settings.connections.filter(item => item.value !== value);
+    if (next.connections.length === settings.connections.length) return false;
+  } else if (kind === 'target' && isDevice(value) && !settings.hiddenTargets.includes(value)) {
+    next.savedTargets = settings.savedTargets.filter(item => item.value !== value);
+    next.hiddenTargets = [...settings.hiddenTargets, value];
+    if (next.transferTarget === value) next.transferTarget = settings.pinned ? 'off' : '';
+  } else return false;
+  if ((kind === 'galaxy' && next.mode === 'galaxy') ||
+      (kind === 'connection' && next.connectionId === value)) {
+    next.mode = 'unconfigured';
+    next.connectionId = '';
+    next.proxyPort = null;
+  }
+  persist(next);
+  return true;
+}
+
+function persist({ pinned, ...next }) {
   mkdirSync(configPath('.'), { recursive: true, mode: 0o700 });
   const temp = configPath('routing.' + randomUUID() + '.tmp');
   try {
-    writeFileSync(temp, JSON.stringify({ version: 1, ...next, confirmDirect: mode === 'normal' }),
+    writeFileSync(temp, JSON.stringify({ version: 1, ...next, confirmDirect: next.mode === 'normal' }),
       { flag: 'wx', mode: 0o600, flush: true });
     renameSync(temp, configPath('routing.json'));
   } catch (error) {

@@ -1,4 +1,4 @@
-import { api, escapeHtml, formatBytes, formatElapsed, parseClientTime, readLiveRange, statusLabel, thumbnailFor } from "./media.js";
+import { api, escapeHtml, formatBytes, formatElapsed, formatSpeed, parseClientTime, readLiveRange, statusLabel, thumbnailFor } from "./media.js";
 import { galaxyAction, galaxyError } from './galaxy.js';
 import { t, serverMessage, clipLabel } from './i18n.js';
 
@@ -381,6 +381,8 @@ export function createStudio(state, refreshJobs, removeJob) {
     const running = ['starting', 'recording'].includes(job.status);
     panel.dataset.phase = job.status;
     el('time').textContent = formatElapsed(job.elapsedSeconds);
+    el('speed').hidden = job.status !== 'recording';
+    el('speed').textContent = formatSpeed(job.speed);
     el('status').textContent = ({ starting: t('Verbindet'), recording: 'REC', stopping: t('Stoppt'),
       processing: t('Speichert'), complete: t('Gespeichert'), error: t('Fehler') })[job.status] || statusLabel(job.status);
     el('details').textContent = [t(job.formatLabel), formatBytes(job.size),

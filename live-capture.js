@@ -52,6 +52,7 @@ export async function captureLive(job, command, baseArgs, rawPath, onRestriction
     const file = await stat(rawPath).catch(() => null);
     if (job.process !== child || !file?.size) return;
     job.size = file.size;
+    job.rate?.update(file.size);
     if (job.status === 'starting') job.status = 'recording';
   }, 1_000);
   sizeMonitor.unref();

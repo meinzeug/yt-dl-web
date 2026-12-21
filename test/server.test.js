@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import {
+// The server reads saved browser choices and restores its library on import.
+// Test the defaults without consulting the local user's profile or media.
+const root = await mkdtemp(join(tmpdir(), 'pull-server-'));
+Object.assign(process.env, { HOME: root, XDG_CONFIG_HOME: root, PULL_DOWNLOAD_ROOT: join(root, 'downloads') });
+for (const name of ['DOWNLOAD_PROXY', 'PULL_MEDIA_PROXY', 'PULL_YOUTUBE_COOKIES',
+  'YTDLP_COOKIES', 'YTDLP_COOKIES_FROM_BROWSER', 'YTDLP_COOKIES_AUTO']) delete process.env[name];
+test.after(() => rm(root, { force: true, recursive: true }));
+const {
   buildDownloadArgs,
   fetchMediaInfo,
   formatDuration,
@@ -10,7 +20,7 @@ import {
   isAuthenticationError,
   parseClipRange,
   validateMediaUrl
-} from '../server.js';
+} = await import('../server.js');
 
 test('akzeptiert normale HTTPS-Medienlinks', () => {
   assert.equal(

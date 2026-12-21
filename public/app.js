@@ -1,4 +1,4 @@
-import { api, channelFromUrl, clipWindow, escapeHtml, formatBytes, formatElapsed, formatEta,
+import { api, channelFromUrl, clipWindow, downloadDetails, escapeHtml, formatBytes, formatElapsed, formatSpeed,
   isActive, isYouTubeMedia, mediaKind, mediaUrl, parseClientTime, readLiveRange, statusLabel, thumbnailFor } from './media.js';
 import { createStudio } from './studio.js';
 import { createRouting, galaxyAction, galaxyError } from './galaxy.js';
@@ -554,13 +554,7 @@ function jobDetail(job) {
   if (job.status === 'queued') return t('In der Warteschlange');
   if (job.status === 'processing') return t('Datei wird vorbereitet');
   if (job.status === 'complete') return formatBytes(job.size);
-  if (job.liveClip) return job.size ? t('{size} geladen', { size: formatBytes(job.size) }) : t('Ausschnitt wird geladen');
-  if (job.status === 'downloading' && !job.progress) {
-    const progress = job.size ? t('{size} geladen', { size: formatBytes(job.size) }) : t('Download läuft');
-    return job.clipLabel ? t('{progress} · Ausschnitt wird erstellt', { progress }) : progress;
-  }
-  const speed = job.speed ? `${formatBytes(job.speed)}/s` : t('Starte…');
-  return `${speed} · ${formatEta(job.eta)}`;
+  return downloadDetails(job);
 }
 
 function jobProgress(job) {
@@ -568,7 +562,8 @@ function jobProgress(job) {
     if (job.status === 'error') return escapeHtml(serverMessage(job.error) || t('Aufnahme fehlgeschlagen'));
     if (job.status === 'queued') return t('Wartet auf einen freien Platz');
     if (job.status === 'starting') return t('Warte auf den Stream…');
-    return `<strong>${formatElapsed(job.elapsedSeconds)}</strong> · ${formatBytes(job.size)}`;
+    const speed = job.status === 'recording' ? ' · ' + formatSpeed(job.speed) : '';
+    return `<strong>${formatElapsed(job.elapsedSeconds)}</strong> · ${formatBytes(job.size)}${speed}`;
   }
   if (job.status === 'complete') return formatBytes(job.size);
   if (job.status === 'error' || job.status === 'queued') return escapeHtml(jobDetail(job));
